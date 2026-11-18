@@ -1,0 +1,503 @@
+//! HID 封装层：枚举集合 / 打开设备 / 收发报表。
+//!
+//! 完全照搬原 C++ 项目 `src/hid.cpp` 的做法：
+//! 1. `SetupDiGetClassDevsW` + `HidD_GetHidGuid` 枚举全部 HID 接口；
+//! 2. 每个接口打开一次零权限句柄，取 `HIDD_ATTRIBUTES` 与 `HIDP_CAPS`；
+//! 3. 读写走 `ReadFile` / `WriteFile` + `FILE_FLAG_OVERLAPPED` 与超时；
+//! 4. 特征报表走 `HidD_SetFeature` / `HidD_GetFeature`。
+
+use std::ffi::c_void;
+
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
+    SetupDiGetDeviceInterfaceDetailW, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
+    SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W, HDEVINFO,
+};
+use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+    HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
+    HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_GetCaps,
+    HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS,
+};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_EXISTING,
+};
+use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+/// 一个 HID 集合（同一个接收器通常暴露 5~8 个）。
+#[derive(Clone, Debug)]
+pub struct HidCollection {
+    /// 设备接口路径（以 0 结尾的 UTF-16）。
+    pub path: Vec<u16>,
+    pub vid: u16,
+    pub pid: u16,
+    pub version: u16,
+    pub usage_page: u16,
+    pub usage: u16,
+    pub in_len: u16,
+    pub out_len: u16,
+    pub feat_len: u16,
+    /// 接口编号（从路径里的 `&mi_xx` 解析，取不到为 -1）。
+    pub iface: i32,
+}
+
+impl HidCollection {
+    pub fn path_string(&self) -> String {
+        let end = self.path.iter().position(|&c| c == 0).unwrap_or(self.path.len());
+        String::from_utf16_lossy(&self.path[..end])
+    }
+
+    /// 该集合是否有可能承载厂商自定义命令（自定义 usage page）。
+    pub fn is_vendor(&self) -> bool {
+        self.usage_page >= 0xFF00
+    }
+}
+
+/// 枚举系统中所有 HID 集合。
+///
+/// 用 `CM_Get_Device_Interface_ListW`（cfgmgr32）拿设备接口列表，
+/// 比 SetupAPI 的 `SetupDiGetClassDevsW` 轻很多 —— 后者会把整个设备树
+/// 拉进来（实测会连 setupapi + 一堆 DEVPKEY 缓存一起常驻 4MB 以上）。
+pub fn enumerate() -> Vec<HidCollection> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
+        CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+    };
+
+    let mut out = Vec::new();
+    unsafe {
+        let mut guid = std::mem::zeroed();
+        HidD_GetHidGuid(&mut guid);
+
+        let mut size = 0u32;
+        if CM_Get_Device_Interface_List_SizeW(
+            &mut size,
+            &guid,
+            std::ptr::null(),
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        ) != 0
+            || size == 0
+        {
+            return out;
+        }
+
+        let mut buf = vec![0u16; size as usize];
+        if CM_Get_Device_Interface_ListW(
+            &guid,
+            std::ptr::null(),
+            buf.as_mut_ptr(),
+            size,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        ) != 0
+        {
+            return out;
+        }
+
+        // 缓冲区是一串以 0 分隔、双 0 结尾的接口路径
+        let mut start = 0usize;
+        while start < buf.len() {
+            let mut end = start;
+            while end < buf.len() && buf[end] != 0 {
+                end += 1;
+            }
+            if end == start {
+                break;
+            }
+            let mut path: Vec<u16> = buf[start..end].to_vec();
+            path.push(0);
+            if let Some(coll) = open_details(&path) {
+                out.push(coll);
+            }
+            start = end + 1;
+        }
+    }
+    out
+}
+
+/// 零权限打开一个接口，读属性与 HID 能力后立即关闭。
+unsafe fn open_details(path: &[u16]) -> Option<HidCollection> {
+    let mut coll = HidCollection {
+        path: path.to_vec(),
+        vid: 0,
+        pid: 0,
+        version: 0,
+        usage_page: 0,
+        usage: 0,
+        in_len: 0,
+        out_len: 0,
+        feat_len: 0,
+        iface: parse_iface_path(path),
+    };
+
+    let h = CreateFileW(
+        coll.path.as_ptr(),
+        0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        std::ptr::null(),
+        OPEN_EXISTING,
+        0,
+        std::ptr::null_mut(),
+    );
+    if h == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut attrs: HIDD_ATTRIBUTES = std::mem::zeroed();
+    attrs.Size = std::mem::size_of::<HIDD_ATTRIBUTES>() as u32;
+    if HidD_GetAttributes(h, &mut attrs) {
+        coll.vid = attrs.VendorID;
+        coll.pid = attrs.ProductID;
+        coll.version = attrs.VersionNumber;
+    }
+    let mut pp: isize = 0;
+    if HidD_GetPreparsedData(h, &mut pp) {
+        let mut caps: HIDP_CAPS = std::mem::zeroed();
+        // HidP_GetCaps 成功时返回 HIDP_STATUS_SUCCESS = 0x00110000，不是 0
+        if HidP_GetCaps(pp, &mut caps) == HIDP_STATUS_SUCCESS {
+            coll.usage = caps.Usage;
+            coll.usage_page = caps.UsagePage;
+            coll.in_len = caps.InputReportByteLength;
+            coll.out_len = caps.OutputReportByteLength;
+            coll.feat_len = caps.FeatureReportByteLength;
+        }
+        HidD_FreePreparsedData(pp);
+    }
+    CloseHandle(h);
+
+    if coll.vid == 0 {
+        return None;
+    }
+    Some(coll)
+}
+
+/// 从接口路径里解析接口号（`...&mi_01&col02\...`）。
+fn parse_iface_path(path: &[u16]) -> i32 {
+    let s: String = path
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8 as char)
+        .collect();
+    let lower = s.to_ascii_lowercase();
+    match lower.find("&mi_") {
+        Some(i) => i32::from_str_radix(&lower[i + 4..].chars().take(2).collect::<String>(), 16)
+            .unwrap_or(-1),
+        None => -1,
+    }
+}
+
+/// 旧的 SetupAPI 枚举（保留作对比 / 排错用，正常流程不再调用）。
+#[allow(dead_code)]
+pub fn enumerate_setupapi() -> Vec<HidCollection> {
+    let mut out = Vec::new();
+    unsafe {
+        let mut guid = std::mem::zeroed();
+        HidD_GetHidGuid(&mut guid);
+        let set: HDEVINFO = SetupDiGetClassDevsW(
+            &guid,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+        );
+        if set == -1isize {
+            return out;
+        }
+
+        let mut index = 0u32;
+        loop {
+            let mut ifd: SP_DEVICE_INTERFACE_DATA = std::mem::zeroed();
+            ifd.cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
+            if SetupDiEnumDeviceInterfaces(set, std::ptr::null(), &guid, index, &mut ifd) == 0 {
+                break;
+            }
+            index += 1;
+
+            let mut need = 0u32;
+            SetupDiGetDeviceInterfaceDetailW(
+                set,
+                &ifd,
+                std::ptr::null_mut(),
+                0,
+                &mut need,
+                std::ptr::null_mut(),
+            );
+            if need == 0 {
+                continue;
+            }
+            let mut raw = vec![0u8; need as usize];
+            let detail = raw.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+            (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+            if SetupDiGetDeviceInterfaceDetailW(
+                set,
+                &ifd,
+                detail,
+                need,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) == 0
+            {
+                continue;
+            }
+
+            // DevicePath 紧跟 cbSize（偏移 4），读到第一个 0 为止。
+            let mut path: Vec<u16> = Vec::new();
+            let base = raw.as_ptr().add(4) as *const u16;
+            let mut i = 0usize;
+            loop {
+                let c = *base.add(i);
+                if c == 0 {
+                    break;
+                }
+                path.push(c);
+                i += 1;
+            }
+            path.push(0);
+
+            if let Some(coll) = open_details(&path) {
+                out.push(coll);
+            }
+        }
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    out
+}
+
+/// 从 `...&mi_01&col02\...` 里解析出接口号。（旧 SetupAPI 路径专用）
+#[allow(dead_code)]
+fn parse_iface(raw: &[u8], len: u32) -> i32 {
+    let p = raw.as_ptr() as *const u16;
+    let mut s = String::new();
+    let chars = (len as usize).saturating_sub(4) / 2;
+    for i in 0..chars {
+        let c = unsafe { *p.add(2 + i) };
+        if c == 0 {
+            break;
+        }
+        s.push(c as u8 as char);
+    }
+    let lower = s.to_ascii_lowercase();
+    match lower.find("&mi_") {
+        Some(i) => i32::from_str_radix(&lower[i + 4..].chars().take(2).collect::<String>(), 16)
+            .unwrap_or(-1),
+        None => -1,
+    }
+}
+
+/// 一个已打开的 HID 设备。
+pub struct HidDev {
+    handle: HANDLE,
+    coll: HidCollection,
+    overlapped: bool,
+}
+
+impl HidDev {
+    /// 读写方式打开（可用 ReadFile/WriteFile）。对应 C++ `HidDev::Open`。
+    pub fn open(coll: &HidCollection) -> Option<Self> {
+        let handle = unsafe {
+            CreateFileW(
+                coll.path.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        Some(HidDev {
+            handle,
+            coll: coll.clone(),
+            overlapped: true,
+        })
+    }
+
+    /// 只打开特征报表通道（部分集合不允许同步读写）。对应 `OpenFeatureOnly`。
+    pub fn open_feature_only(coll: &HidCollection) -> Option<Self> {
+        let handle = unsafe {
+            CreateFileW(
+                coll.path.as_ptr(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        Some(HidDev {
+            handle,
+            coll: coll.clone(),
+            overlapped: false,
+        })
+    }
+
+    pub fn coll(&self) -> &HidCollection {
+        &self.coll
+    }
+
+    /// 写一帧输出报表（缓冲补齐到 `OutputReportByteLength`）。
+    pub fn write(&self, data: &[u8], timeout_ms: u32) -> bool {
+        if !self.overlapped || self.coll.out_len == 0 || data.is_empty() {
+            return false;
+        }
+        let mut buf = vec![0u8; self.coll.out_len as usize];
+        let n = buf.len().min(data.len());
+        buf[..n].copy_from_slice(&data[..n]);
+        unsafe {
+            let ev = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+            let mut ov: OVERLAPPED = std::mem::zeroed();
+            ov.hEvent = ev;
+            let mut written = 0u32;
+            let mut ok = false;
+            let rc = WriteFile(
+                self.handle,
+                buf.as_ptr(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+                &mut ov,
+            );
+            if rc != 0 || GetLastError() == ERROR_IO_PENDING {
+                if WaitForSingleObject(ev, timeout_ms) == WAIT_OBJECT_0 {
+                    ok = GetOverlappedResult(self.handle, &ov, &mut written, 0) != 0;
+                } else {
+                    cancel_io(self.handle);
+                    ok = GetOverlappedResult(self.handle, &ov, &mut written, 1) != 0;
+                }
+            }
+            CloseHandle(ev);
+            ok
+        }
+    }
+
+    /// 阻塞读一帧输入报表。`timeout_ms == 0` 表示无限等待。
+    ///
+    /// 返回值去掉开头的 0 字节（hidapi 语义），与原 C++ 的 `HidDev::Read` 一致。
+    pub fn read(&self, timeout_ms: u32) -> Option<Vec<u8>> {
+        if !self.overlapped || self.coll.in_len == 0 {
+            return None;
+        }
+        let mut tmp = vec![0u8; self.coll.in_len as usize];
+        unsafe {
+            let ev = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+            let mut ov: OVERLAPPED = std::mem::zeroed();
+            ov.hEvent = ev;
+            let mut got = 0u32;
+            let mut ok = false;
+            let rc = ReadFile(
+                self.handle,
+                tmp.as_mut_ptr(),
+                tmp.len() as u32,
+                std::ptr::null_mut(),
+                &mut ov,
+            );
+            if rc != 0 || GetLastError() == ERROR_IO_PENDING {
+                if timeout_ms > 0 && WaitForSingleObject(ev, timeout_ms) == WAIT_OBJECT_0 {
+                    ok = GetOverlappedResult(self.handle, &ov, &mut got, 0) != 0;
+                } else {
+                    cancel_io(self.handle);
+                    ok = GetOverlappedResult(self.handle, &ov, &mut got, 1) != 0;
+                }
+            }
+            CloseHandle(ev);
+            if !ok || got == 0 {
+                return None;
+            }
+            let skip = if tmp[0] == 0 { 1 } else { 0 };
+            tmp.truncate(got as usize);
+            Some(tmp.split_off(skip))
+        }
+    }
+
+    pub fn flush(&self) {
+        use windows_sys::Win32::Devices::HumanInterfaceDevice::HidD_FlushQueue;
+        unsafe {
+            HidD_FlushQueue(self.handle);
+        }
+    }
+
+    /// 下发特征报表（缓冲补齐到 `FeatureReportByteLength`）。
+    pub fn set_feature(&self, data: &[u8]) -> bool {
+        if self.coll.feat_len == 0 {
+            return false;
+        }
+        let mut buf = vec![0u8; self.coll.feat_len as usize];
+        let n = buf.len().min(data.len());
+        buf[..n].copy_from_slice(&data[..n]);
+        unsafe { HidD_SetFeature(self.handle, buf.as_ptr() as *const c_void, buf.len() as u32) }
+    }
+
+    /// 读特征报表（`report_id` 写入缓冲首字节，语义与 hidapi 一致）。
+    pub fn get_feature(&self, report_id: u8, length: u16) -> Option<Vec<u8>> {
+        let len = if length == 0 { self.coll.feat_len } else { length };
+        if len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        buf[0] = report_id;
+        let ok = unsafe {
+            HidD_GetFeature(self.handle, buf.as_mut_ptr() as *mut c_void, buf.len() as u32)
+        };
+        if ok {
+            Some(buf)
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for HidDev {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.handle);
+        }
+    }
+}
+
+unsafe fn cancel_io(handle: HANDLE) {
+    use windows_sys::Win32::System::IO::CancelIo;
+    CancelIo(handle);
+}
+
+/// 读设备的产品名（会临时开一次句柄）。对应 C++ `HidProduct`。
+pub fn product_string(coll: &HidCollection) -> String {
+    unsafe {
+        let h = CreateFileW(
+            coll.path.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return String::new();
+        }
+        let mut name = [0u16; 128];
+        let ok = HidD_GetProductString(
+            h,
+            name.as_mut_ptr() as *mut c_void,
+            (name.len() * 2 - 2) as u32,
+        );
+        CloseHandle(h);
+        if !ok {
+            return String::new();
+        }
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        String::from_utf16_lossy(&name[..end]).trim().to_string()
+    }
+}
+
+/// 十六进制路径摘要，用于稳定标识。
+pub fn hex4(v: u16) -> String {
+    format!("{:04X}", v)
+}
