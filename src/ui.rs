@@ -17,9 +17,10 @@
 
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW, SetForegroundWindow,
-    TrackPopupMenu, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetCursorPos,
+    PostMessageW, SetForegroundWindow, TrackPopupMenu, MF_CHECKED, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    WM_NULL, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::plugin::DeviceState;
@@ -109,15 +110,34 @@ fn status_line(d: &DeviceState) -> String {
 /// 这里只动 `Store` 与全局挂件，不去拿 `App` 的引用，
 /// 避免与调用方的 `&mut App` 形成别名（release + LTO 下会真的丢写入）。
 pub fn show_menu(
-    parent: HWND,
     model: &MenuModel<'_>,
     anchor_rect: Option<(i32, i32)>,
     store: &mut Store,
 ) -> Action {
+    let null = std::ptr::null_mut();
+    let parent = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            wide("STATIC").as_ptr(),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null,
+            null,
+            null,
+            std::ptr::null(),
+        )
+    };
+    if parent.is_null() {
+        return Action::None;
+    }
     let mut anchor = model.anchor;
     let mut interval = model.interval;
 
-    loop {
+    let action = loop {
         let action = unsafe { show_once(parent, model, anchor, interval, store, anchor_rect) };
         match action {
             Action::SetAnchor(a) => {
@@ -138,15 +158,15 @@ pub fn show_menu(
                             entry.shown = on;
                         }
                     }
-                    // 立刻落盘并重画，用户可以连续勾选
-                    store.save();
                     push_to_widget(model, store);
                 }
                 continue;
             }
-            other => return other,
+            other => break other,
         }
-    }
+    };
+    unsafe { DestroyWindow(parent) };
+    action
 }
 
 /// 按 `store` 里的「显示」开关，把当前应该显示的设备推给任务栏挂件。

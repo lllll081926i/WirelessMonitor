@@ -68,12 +68,15 @@ impl HidCollection {
 /// 比 SetupAPI 的 `SetupDiGetClassDevsW` 轻很多 —— 后者会把整个设备树
 /// 拉进来（实测会连 setupapi + 一堆 DEVPKEY 缓存一起常驻 4MB 以上）。
 pub fn enumerate() -> Vec<HidCollection> {
+    interface_paths().map_or_else(Vec::new, |paths| enumerate_paths(&paths))
+}
+
+pub fn interface_paths() -> Option<Vec<u16>> {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
         CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
     };
 
-    let mut out = Vec::new();
     unsafe {
         let mut guid = std::mem::zeroed();
         HidD_GetHidGuid(&mut guid);
@@ -87,7 +90,7 @@ pub fn enumerate() -> Vec<HidCollection> {
         ) != 0
             || size == 0
         {
-            return out;
+            return None;
         }
 
         let mut buf = vec![0u16; size as usize];
@@ -99,28 +102,18 @@ pub fn enumerate() -> Vec<HidCollection> {
             CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
         ) != 0
         {
-            return out;
+            return None;
         }
-
-        // 缓冲区是一串以 0 分隔、双 0 结尾的接口路径
-        let mut start = 0usize;
-        while start < buf.len() {
-            let mut end = start;
-            while end < buf.len() && buf[end] != 0 {
-                end += 1;
-            }
-            if end == start {
-                break;
-            }
-            let mut path: Vec<u16> = buf[start..end].to_vec();
-            path.push(0);
-            if let Some(coll) = open_details(&path) {
-                out.push(coll);
-            }
-            start = end + 1;
-        }
+        Some(buf)
     }
-    out
+}
+
+pub fn enumerate_paths(paths: &[u16]) -> Vec<HidCollection> {
+    paths
+        .split_inclusive(|&unit| unit == 0)
+        .take_while(|path| path.len() > 1 && path.last() == Some(&0))
+        .filter_map(|path| unsafe { open_details(path) })
+        .collect()
 }
 
 /// 零权限打开一个接口，读属性与 HID 能力后立即关闭。

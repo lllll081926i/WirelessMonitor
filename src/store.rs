@@ -166,9 +166,9 @@ impl Store {
         store
     }
 
-    pub fn save(&self) {
+    pub fn save(&self) -> bool {
         if self.path.as_os_str().is_empty() {
-            return;
+            return false;
         }
         let mut out = String::new();
         out.push_str("# 无线设备电量 · 本地配置（与程序同目录，可直接编辑）\n");
@@ -201,9 +201,9 @@ impl Store {
         if let Some(dir) = self.path.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        if let Ok(mut f) = fs::File::create(&self.path) {
-            let _ = f.write_all(out.as_bytes());
-        }
+        fs::File::create(&self.path)
+            .and_then(|mut file| file.write_all(out.as_bytes()))
+            .is_ok()
     }
 
     pub fn device(&self, key: &str) -> Option<&CachedDevice> {
@@ -228,7 +228,7 @@ impl Store {
         kind: Kind,
         percent: Option<u8>,
         charging: bool,
-    ) -> String {
+    ) -> bool {
         let key = CachedDevice::make_key(plugin_id, name);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -236,25 +236,29 @@ impl Store {
             .unwrap_or(0);
         match self.devices.iter_mut().find(|d| d.key == key) {
             Some(d) => {
-                if percent.is_some() {
-                    d.percent = percent;
-                }
+                let retained_percent = percent.or(d.percent);
+                let changed =
+                    d.percent != retained_percent || d.charging != charging || d.kind != kind;
+                d.percent = retained_percent;
                 d.charging = charging;
                 d.kind = kind;
                 d.last_seen = now;
+                changed
             }
-            None => self.devices.push(CachedDevice {
-                key: key.clone(),
-                plugin_id: plugin_id.to_string(),
-                name: name.to_string(),
-                kind,
-                percent,
-                charging,
-                shown: true,
-                last_seen: now,
-            }),
+            None => {
+                self.devices.push(CachedDevice {
+                    key,
+                    plugin_id: plugin_id.to_string(),
+                    name: name.to_string(),
+                    kind,
+                    percent,
+                    charging,
+                    shown: true,
+                    last_seen: now,
+                });
+                true
+            }
         }
-        key
     }
 
     /// 有缓存的插件 id，最近用过的排在前面。

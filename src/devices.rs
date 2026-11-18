@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::hid::{self, HidCollection};
-use crate::plugin::{BatteryPlugin, DeviceState, PluginConfig, Probe};
+use crate::plugin::{BatteryPlugin, DeviceState, Kind, PluginConfig, Probe};
 
 /// 一台被插件认领的设备。
 pub struct Claimed {
@@ -13,21 +13,27 @@ pub struct Claimed {
 }
 
 /// 把集合按 VID/PID 分组（同一接收器的多个 collection 归到一组）。
-pub fn group(collections: &[HidCollection]) -> BTreeMap<(u16, u16), Vec<HidCollection>> {
+pub fn group(collections: Vec<HidCollection>) -> BTreeMap<(u16, u16), Vec<HidCollection>> {
     let mut map: BTreeMap<(u16, u16), Vec<HidCollection>> = BTreeMap::new();
     for c in collections {
         if c.vid == 0 {
             continue;
         }
-        map.entry((c.vid, c.pid)).or_default().push(c.clone());
+        map.entry((c.vid, c.pid)).or_default().push(c);
     }
     map
 }
 
 /// 找出被插件认领的设备。一个 VID/PID 只认领一次，避免同组重复显示。
 pub fn claim(plugins: &[Box<dyn BatteryPlugin>]) -> Vec<Claimed> {
-    let collections = hid::enumerate();
-    let groups = group(&collections);
+    claim_collections(plugins, hid::enumerate())
+}
+
+fn claim_collections(
+    plugins: &[Box<dyn BatteryPlugin>],
+    collections: Vec<HidCollection>,
+) -> Vec<Claimed> {
+    let groups = group(collections);
     let mut out = Vec::new();
     for (_vidpid, members) in groups {
         let Some(idx) = plugins.iter().position(|p| p.matches(&members)) else {
@@ -47,6 +53,66 @@ pub fn claim(plugins: &[Box<dyn BatteryPlugin>]) -> Vec<Claimed> {
     out
 }
 
+#[derive(Default)]
+pub struct Inventory {
+    paths: Option<Vec<u16>>,
+    claimed: Vec<Claimed>,
+}
+
+impl Inventory {
+    pub fn refresh(&mut self, plugins: &[Box<dyn BatteryPlugin>], force: bool) {
+        let Some(paths) = hid::interface_paths() else {
+            return;
+        };
+        if !force && self.paths.as_ref() == Some(&paths) {
+            return;
+        }
+        self.claimed = claim_collections(plugins, hid::enumerate_paths(&paths));
+        self.paths = Some(paths);
+        crate::log("HID 接口详情已更新");
+    }
+
+    pub fn poll_all(
+        &self,
+        plugins: &[Box<dyn BatteryPlugin>],
+        config: &PluginConfig,
+        priority: &[String],
+    ) -> Vec<DeviceState> {
+        poll_claimed(plugins, config, priority, self.claimed.iter())
+    }
+
+    pub fn poll_plugins(
+        &self,
+        plugins: &[Box<dyn BatteryPlugin>],
+        config: &PluginConfig,
+        ids: &[String],
+    ) -> Vec<DeviceState> {
+        poll_claimed(
+            plugins,
+            config,
+            &[],
+            self.claimed
+                .iter()
+                .filter(|device| ids.iter().any(|id| id == plugins[device.plugin].id())),
+        )
+    }
+
+    pub fn poll_gamepads(
+        &self,
+        plugins: &[Box<dyn BatteryPlugin>],
+        config: &PluginConfig,
+    ) -> Vec<DeviceState> {
+        poll_claimed(
+            plugins,
+            config,
+            &[],
+            self.claimed
+                .iter()
+                .filter(|device| plugins[device.plugin].kind() == Kind::Gamepad),
+        )
+    }
+}
+
 /// 查询一次全部被认领设备的电量。
 ///
 /// `priority` 是插件 id 的优先顺序（本地缓存里最近用过的插件排前面），
@@ -56,33 +122,20 @@ pub fn poll_all(
     config: &PluginConfig,
     priority: &[String],
 ) -> Vec<DeviceState> {
-    poll_filtered(plugins, config, priority, None)
+    poll_claimed(plugins, config, priority, claim(plugins).iter())
 }
 
-/// 只查询指定插件（用于「用户刚动过这台设备，立即重读」）。
-pub fn poll_plugin(
-    plugins: &[Box<dyn BatteryPlugin>],
-    config: &PluginConfig,
-    plugin_id: &str,
-) -> Vec<DeviceState> {
-    poll_filtered(plugins, config, &[], Some(plugin_id))
-}
-
-fn poll_filtered(
+fn poll_claimed<'a>(
     plugins: &[Box<dyn BatteryPlugin>],
     config: &PluginConfig,
     priority: &[String],
-    only: Option<&str>,
+    claimed: impl Iterator<Item = &'a Claimed>,
 ) -> Vec<DeviceState> {
-    let mut claimed = claim(plugins);
+    let mut claimed: Vec<&Claimed> = claimed.collect();
     claimed.sort_by_key(|c| {
         let id = plugins[c.plugin].id();
         priority.iter().position(|p| p == id).unwrap_or(usize::MAX)
     });
-    if let Some(id) = only {
-        claimed.retain(|c| plugins[c.plugin].id() == id);
-    }
-
     let mut states = Vec::new();
     for c in claimed {
         let plugin = &plugins[c.plugin];
@@ -103,7 +156,7 @@ fn poll_filtered(
         };
         states.push(DeviceState {
             plugin_id: plugin.id().to_string(),
-            name: c.name,
+            name: c.name.clone(),
             kind: plugin.kind(),
             link: plugin.link(&c.collections),
             reading,

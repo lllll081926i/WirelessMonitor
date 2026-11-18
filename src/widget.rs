@@ -34,7 +34,7 @@ use crate::plugin::Kind;
 const CLASS_NAME: &str = "WirelessMonitorWidget";
 
 /// 任务栏上的一个条目。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub kind: Kind,
     /// 要显示的百分比；`None` 时显示 `?`。
@@ -149,6 +149,31 @@ fn wide(text: &str) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TaskbarState {
+    pub hwnd: HWND,
+    dpi: u32,
+    bounds: (i32, i32, i32, i32),
+}
+
+pub fn taskbar_state() -> TaskbarState {
+    unsafe {
+        let hwnd = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+        let mut bounds: RECT = std::mem::zeroed();
+        let dpi = if hwnd.is_null() {
+            0
+        } else {
+            GetWindowRect(hwnd, &mut bounds);
+            GetDpiForWindow(hwnd)
+        };
+        TaskbarState {
+            hwnd,
+            dpi,
+            bounds: (bounds.left, bounds.top, bounds.right, bounds.bottom),
+        }
+    }
 }
 
 fn taskbar_dpi() -> u32 {
@@ -928,11 +953,14 @@ pub fn alive() -> bool {
 /// 不画占位图标，任务栏上就真的什么都不留。
 pub fn set_items(items: Vec<Item>, tooltip: String) {
     let Some(st) = s() else { return };
-    st.items = items;
-    st.tip_text = tooltip;
-    unsafe {
-        update_tip();
+    if st.tip_text != tooltip {
+        st.tip_text = tooltip;
+        unsafe { update_tip() };
     }
+    if st.items == items {
+        return;
+    }
+    st.items = items;
     if st.items.is_empty() {
         unsafe {
             ShowWindow(st.wnd, 0); // SW_HIDE
