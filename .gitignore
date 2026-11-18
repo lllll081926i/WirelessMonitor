@@ -1,0 +1,17 @@
+# 构建产物
+/target
+/dist
+*.pdb
+*.zip
+
+# 本地配置（运行时生成，与 exe 同目录）
+WirelessMonitor.cfg
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# Python
+__pycache__/
+*.pyc

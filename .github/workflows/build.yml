@@ -1,0 +1,162 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # 1) 编译与检查：每次 push / PR 都跑
+  build:
+    name: Build (windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x64-msvc
+
+      - name: Cargo fmt check
+        run: cargo fmt --all -- --check
+        continue-on-error: true
+
+      - name: Cargo clippy
+        run: cargo clippy --release --target x86_64-pc-windows-msvc -- -D warnings
+        continue-on-error: true
+
+      - name: Build release
+        run: cargo build --release --target x86_64-pc-windows-msvc --locked
+
+      - name: Show artifact info
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe"
+          $f = Get-Item $exe
+          Write-Host ("size = {0:N0} bytes" -f $f.Length)
+          (Get-Item $exe).VersionInfo | Format-List
+
+      - name: Upload raw exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: WirelessMonitor-x64-exe
+          path: target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe
+          if-no-files-found: error
+
+  # 2) 打安装包：只有 tag 推送或手动触发才做
+  installer:
+    name: Build installer
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x64-msvc
+
+      - name: Build release
+        run: cargo build --release --target x86_64-pc-windows-msvc --locked
+
+      # Inno Setup 在 GitHub 的 windows runner 上预装在 Chocolatey 里
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup not found at $iscc" }
+          Write-Host "ISCC = $iscc"
+
+      - name: Determine version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $v = $env:GITHUB_REF -replace '^refs/tags/v', ''
+          } else {
+            $v = "0.0.0-dev.$env:GITHUB_RUN_NUMBER"
+          }
+          Write-Host "version = $v"
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Stage release binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target/release | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe target/release/WirelessMonitor.exe -Force
+          Get-Item target/release/WirelessMonitor.exe | Select-Object Name, Length
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          $ver = "${{ steps.ver.outputs.version }}"
+          & $iscc "/DAppVersion=$ver" "installer\WirelessMonitor.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+          Get-ChildItem installer/Output | Select-Object Name, Length
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: WirelessMonitor-x64-Setup
+          path: installer/Output/*.exe
+          if-no-files-found: error
+
+      - name: Upload portable zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe, README.md, LICENSE -DestinationPath installer/Output/WirelessMonitor-portable.zip -Force
+
+      - name: Upload portable zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WirelessMonitor-x64-Portable
+          path: installer/Output/WirelessMonitor-portable.zip
+          if-no-files-found: error
+
+  # 3) 发布：只有 tag 推送才发 release
+  release:
+    name: Publish release
+    needs: installer
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: List artifacts
+        shell: pwsh
+        run: Get-ChildItem -Recurse artifacts | Select-Object FullName, Length
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            artifacts/WirelessMonitor-x64-Setup/*.exe
+            artifacts/WirelessMonitor-x64-Portable/*.zip
