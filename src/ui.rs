@@ -1,20 +1,23 @@
 //! 右键菜单：所有设置都在这里，没有单独的设置窗口。
 //!
 //! ```text
-//! 🖱 鼠标：100%   · 2.4G 接收器      ← 点一下 = 显示 / 隐藏这台设备
-//! ⌨ 键盘：70%
-//! ────────────
+//! 鼠标 2.4G Wireless Receiver：85% · 2.4G 接收器    ← 当前接入的排最前
+//! 键盘 VGN S99 2.4G Dongle：73% · 2.4G 接收器
+//! 手柄 Xbox Wireless Controller：-- [未连接]        ← 已断开的沉到后面
+//! ----------------------------------
 //! 显示位置 ▸     右下角 / 最左端 / 居中
 //! 刷新间隔 ▸     关闭 / 5 分钟 / … / 2 小时
+//! 显示数量 ▸     1~5 台 / 全部
 //! 设备图标 ▸     每台设备：自动 / 鼠标 / 键盘 / 手柄 / 头戴耳机 / 入耳式 / 耳麦 / 音箱 / 蓝牙 / 其它
-//! ────────────
+//! ----------------------------------
 //! 立即刷新
 //! 开机自动启动
-//! ────────────
+//! ----------------------------------
 //! 退出
 //! ```
 //!
-//! 设备那一行本身就是勾选项：勾上=显示，取消=不显示，不再单开一个子菜单。
+//! 设备只有**一份**列表（不再上下重复），设备那一行本身就是勾选项：
+//! 勾上=显示，取消=不显示。当前接入的排最前，已断开的沉到后面。
 
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -102,7 +105,8 @@ pub enum Action {
     Exit,
 }
 
-fn status_line(d: &DeviceState, icon: Option<Form>) -> String {
+/// 一台设备在菜单里的单行文本（`图标 名字：电量`），轮询与自检共用。
+pub fn status_line(d: &DeviceState, icon: Option<Form>) -> String {
     // 和任务栏用同一套形状判断：音箱、入耳式在菜单里也能看出来
     let form = icon.unwrap_or_else(|| crate::plugin::form_of(d.kind, &d.name, d.link));
     let mut text = format!("{} {}：", form.symbol(), d.name);
@@ -245,14 +249,23 @@ unsafe fn show_once(
     }
 
     // ---- 设备列表：每一行本身就是「显示 / 隐藏」开关 ----
+    //
+    // 只有一份列表，不分顶部/底部：
+    // * 当前接入的设备排在最前（插上就顶到前面，拔掉就沉到后面）；
+    // * 已断开过的历史设备排在后面，带 `[未连接]` 标记。
+    //
+    // 顺序由 `Store::ordered_devices` 保证（先 online、再类别、再最近使用），
+    // 下标的 i 与 `model.cached` 一一对应，勾选/换图标不会错位。
     let mut any = false;
     for (i, d) in model.cached.iter().enumerate() {
-        // 找到本次读到的同款设备，拿它的实时状态做提示
+        // 本次读到的就用实时状态，否则用缓存里的上次读数
         let live = model.devices.iter().find(|s| s.name == d.name);
         let on = store.device(&d.key).map(|x| x.shown).unwrap_or(true);
         let icon = store.device(&d.key).and_then(|x| x.icon);
         let text = match live {
-            Some(s) => status_line(s, icon),
+            Some(s) if !s.offline() => status_line(s, icon),
+            // 在线但休眠/读不到：仍然显示，标记休眠
+            Some(s) => format!("{}  [休眠]", status_line(s, icon)),
             None => {
                 let pct = d
                     .percent

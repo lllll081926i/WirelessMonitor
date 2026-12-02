@@ -133,16 +133,21 @@ impl Form {
         }
     }
 
-    /// 菜单等纯文本场合用的近似字符。
+    /// 菜单等纯文本场合用的前缀。
+    ///
+    /// 不用 emoji：系统菜单对彩色字体的支持不稳定，
+    /// 不同 Windows 版本会渲染成方框或彩色块，与菜单灰底也不协调。
     pub fn symbol(self) -> &'static str {
         match self {
-            Form::Mouse => "🖱",
-            Form::Keyboard => "⌨",
-            Form::Gamepad => "🎮",
-            Form::Headphone | Form::Earbuds | Form::HeadsetMic => "🎧",
-            Form::Speaker => "🔊",
+            Form::Mouse => "鼠标",
+            Form::Keyboard => "键盘",
+            Form::Gamepad => "手柄",
+            Form::Headphone => "耳机",
+            Form::Earbuds => "入耳",
+            Form::HeadsetMic => "耳麦",
+            Form::Speaker => "音箱",
             Form::Bluetooth => "蓝牙",
-            Form::Device => "•",
+            Form::Device => "设备",
         }
     }
 }

@@ -176,8 +176,14 @@ impl App {
                 continue;
             }
 
-            self.store_dirty |= self.store
-                .remember(&plugin_id, &st.name, st.kind, fresh, st.charging());
+            self.store_dirty |= self.store.remember(
+                &plugin_id,
+                &st.name,
+                st.kind,
+                fresh,
+                st.charging(),
+                !st.offline() && fresh.is_some(),
+            );
             let icon = self.store.device(&key).and_then(|d| d.icon);
 
             match self.entries.iter_mut().find(|e| e.key == key) {
@@ -454,6 +460,14 @@ impl App {
         self.last_poll = Instant::now();
         self.last_gamepad_poll = Instant::now();
         self.last_bt_poll = Instant::now();
+    }
+
+    /// 菜单打开前先刷新一次，保证「顶部：当前接入」是最新的。
+    ///
+    /// 蓝牙连接/断开不到 5 秒就会在这里被捕捉到，
+    /// 用户点右键看到的就是此刻真实接入的设备。
+    fn refresh_for_menu(&mut self) {
+        self.poll_now();
     }
 
     fn refresh_shell(&mut self) {
@@ -916,6 +930,8 @@ fn handle_menu(hwnd: HWND) {
             return;
         }
         app.menu_open = true;
+        // 先把设备状态刷到最新：顶部「当前接入」必须是此刻的真实情况
+        app.refresh_for_menu();
         let states: Vec<DeviceState> = app
             .entries
             .iter()
@@ -932,7 +948,13 @@ fn handle_menu(hwnd: HWND) {
                 }),
             })
             .collect();
-        let cached = app.store.ordered_devices();
+        let cached = app.store.ordered_devices_with(
+            &states
+                .iter()
+                .filter(|s| !s.offline())
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+        );
         let model = ui::MenuModel {
             devices: &states,
             cached: &cached,

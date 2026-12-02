@@ -79,6 +79,8 @@ pub struct CachedDevice {
     pub last_seen: u64,
     /// 用户手动指定的图标；`None` = 按设备名 / 类别自动判断。
     pub icon: Option<Form>,
+    /// 上一次轮询时是否在线（真实读到）。菜单用它把刚接上的设备排到最前。
+    pub online: bool,
 }
 
 impl CachedDevice {
@@ -200,7 +202,7 @@ impl Store {
         }
         let mut out = String::new();
         out.push_str("# 无线设备电量 · 本地配置（与程序同目录，可直接编辑）\n");
-        out.push_str(&format!("# 设备字段：插件id\\t名称\\t类别\\t电量\\t充电\\t显示\\t最后读取时间\\t图标（- = 自动）\n"));
+        out.push_str("# 设备字段：插件id\\t名称\\t类别\\t电量\\t充电\\t显示\\t最后读取时间\\t图标（- = 自动）\\t在线\n");
         out.push_str(&format!("anchor={}\n", self.anchor));
         out.push_str(&format!("h_offset={}\n", self.h_offset));
         out.push_str(&format!("v_offset={}\n", self.v_offset));
@@ -211,7 +213,7 @@ impl Store {
         }
         for d in &self.devices {
             out.push_str(&format!(
-                "device={}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "device={}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 escape(&d.plugin_id),
                 escape(&d.name),
                 kind_code(d.kind),
@@ -219,7 +221,8 @@ impl Store {
                 if d.charging { 1 } else { 0 },
                 if d.shown { 1 } else { 0 },
                 d.last_seen,
-                d.icon.map(|f| f.code().to_string()).unwrap_or_else(|| "-".into())
+                d.icon.map(|f| f.code().to_string()).unwrap_or_else(|| "-".into()),
+                if d.online { 1 } else { 0 }
             ));
         }
         if write_cfg(&self.path, &out) {
@@ -252,6 +255,9 @@ impl Store {
     }
 
     /// 记住一次读取结果（新设备会追加进来）。
+    ///
+    /// `online` 表示这台设备此刻是否真的接入（读到电量且在位）。
+    /// 菜单靠它把「刚接上的设备」顶到最上面。
     pub fn remember(
         &mut self,
         plugin_id: &str,
@@ -259,6 +265,7 @@ impl Store {
         kind: Kind,
         percent: Option<u8>,
         charging: bool,
+        online: bool,
     ) -> bool {
         let key = CachedDevice::make_key(plugin_id, name);
         let now = std::time::SystemTime::now()
@@ -268,10 +275,14 @@ impl Store {
         match self.devices.iter_mut().find(|d| d.key == key) {
             Some(d) => {
                 let retained_percent = percent.or(d.percent);
-                let changed = d.percent != retained_percent || d.charging != charging || d.kind != kind;
+                let changed = d.percent != retained_percent
+                    || d.charging != charging
+                    || d.kind != kind
+                    || d.online != online;
                 d.percent = retained_percent;
                 d.charging = charging;
                 d.kind = kind;
+                d.online = online;
                 d.last_seen = now;
                 changed
             }
@@ -283,6 +294,7 @@ impl Store {
                     kind,
                     percent,
                     charging,
+                    online,
                     shown: true,
                     last_seen: now,
                     icon: None,
@@ -307,10 +319,20 @@ impl Store {
         seen.into_iter().map(|(id, _)| id).collect()
     }
 
-    /// 缓存设备按「类别优先、同类内按最近使用」排序后的列表。
+    /// 缓存设备排序后的列表：**当前接入的排最前**，再按类别、最近使用。
     ///
-    /// 菜单顺序与任务栏顺序保持一致，避免补读一台设备后列表重排。
+    /// 菜单只有一份列表，靠这里的顺序把「现在的设备」顶到最上面：
+    /// 插上一只手柄它立刻出现在最前，拔掉就沉到后面（不删条目，
+    /// 保留电量与显示开关）。
+    ///
+    /// `online_hint` 是本次轮询真的读到的设备名：优先用它判断，
+    /// 因为它比缓存里的 `online` 新（缓存可能还停在上一轮）。
     pub fn ordered_devices(&self) -> Vec<CachedDevice> {
+        self.ordered_devices_with(&[])
+    }
+
+    /// 同上，但用本次轮询结果作为「当前是否接入」的依据。
+    pub fn ordered_devices_with(&self, online_hint: &[&str]) -> Vec<CachedDevice> {
         let order = self.priority_plugin_ids();
         let mut list = self.devices.clone();
         list.sort_by_key(|d| {
@@ -318,7 +340,10 @@ impl Store {
                 .iter()
                 .position(|id| *id == d.plugin_id)
                 .unwrap_or(usize::MAX);
-            (d.kind.order(), rank, d.name.clone())
+            // 本次读到了就算在线（排在前面）；否则看缓存里的标志
+            let online = online_hint.iter().any(|n| *n == d.name) || d.online;
+            // online 为 true 的排前面（false < true，所以取反）
+            (!online, d.kind.order(), rank, d.name.clone())
         });
         list
     }
@@ -337,6 +362,8 @@ fn parse_device(value: &str) -> Option<CachedDevice> {
     let shown = parts[5].trim() == "1";
     let last_seen = parts[6].trim().parse().unwrap_or(0);
     let icon = parts.get(7).and_then(|v| v.trim().parse::<u8>().ok()).and_then(Form::from_code);
+    // 旧配置没有第 9 列（在线位）：当作离线，下次轮询会自己刷新
+    let online = parts.get(8).map(|v| v.trim() == "1").unwrap_or(false);
     Some(CachedDevice {
         key: CachedDevice::make_key(&plugin_id, &name),
         plugin_id,
@@ -347,5 +374,6 @@ fn parse_device(value: &str) -> Option<CachedDevice> {
         shown,
         last_seen,
         icon,
+        online,
     })
 }
