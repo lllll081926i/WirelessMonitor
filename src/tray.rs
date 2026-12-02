@@ -5,15 +5,14 @@
 
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
-    PatBlt, SelectObject, TextOutW, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACKNESS,
-    DIB_RGB_COLORS, HGDIOBJ,
+    CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, PatBlt,
+    SelectObject, TextOutW, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACKNESS, DIB_RGB_COLORS,
+    HGDIOBJ,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_WARNING,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW,
-    NOTIFYICON_VERSION_4,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_WARNING, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, FindWindowW, HICON, ICONINFO, SM_CXSMICON,
@@ -54,14 +53,7 @@ fn taskbar_dpi() -> u32 {
 }
 
 /// 画一个图标：中间大号数字 + 底部电量条。
-fn render_icon(
-    text: &str,
-    bar_pct: i32,
-    text_color: Rgb,
-    bar_color: Rgb,
-    dim: bool,
-    light: bool,
-) -> HICON {
+fn render_icon(text: &str, bar_pct: i32, text_color: Rgb, bar_color: Rgb, dim: bool, light: bool) -> HICON {
     unsafe {
         let dpi = taskbar_dpi();
         let s = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
@@ -90,10 +82,7 @@ fn render_icon(
         let (mut bx0, mut by0, mut bx1, mut by1) = (0i32, 0i32, -1i32, -1i32);
         let mut fh = text_h * 2;
         while fh >= 6 {
-            let face: Vec<u16> = "Segoe UI"
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
+            let face: Vec<u16> = "Segoe UI".encode_utf16().chain(std::iter::once(0)).collect();
             let f = CreateFontW(-fh, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
             let old_font = SelectObject(dc, f);
             std::ptr::write_bytes(bits as *mut u8, 0, (w * h * 4) as usize);
@@ -119,7 +108,7 @@ fn render_icon(
             if bx1 < 0 {
                 break;
             }
-            if bx1 - bx0 < s && by1 - by0 < text_h {
+            if bx1 - bx0 + 1 <= s && by1 - by0 + 1 <= text_h {
                 break;
             }
             fh -= 1;
@@ -162,11 +151,7 @@ fn render_icon(
         } else {
             ((bar_pct * s + 50) / 100).max(if bar_pct > 0 { 1 } else { 0 })
         };
-        let track = if light {
-            Rgb(0, 0, 0)
-        } else {
-            Rgb(255, 255, 255)
-        };
+        let track = if light { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) };
         for y in (s - bar_h)..s {
             for x in 0..s {
                 if x < fill {
@@ -296,12 +281,7 @@ impl Tray {
     pub fn update(&mut self, entries: &[(u32, String, Option<u8>, bool, bool)]) {
         for (uid, tip, percent, charging, dim) in entries {
             let pct = percent.map(|p| p as i32).unwrap_or(-1);
-            let sig = format!(
-                "{}{}{}",
-                pct,
-                if *charging { "c" } else { "" },
-                if *dim { "d" } else { "" }
-            );
+            let sig = format!("{}{}{}", pct, if *charging { "c" } else { "" }, if *dim { "d" } else { "" });
             let bar = if *charging {
                 Rgb(0, 170, 255)
             } else if pct <= LOW_BATTERY {
@@ -311,21 +291,13 @@ impl Tray {
             } else {
                 Rgb(30, 190, 90)
             };
-            let fg = if self.light {
-                Rgb(0, 0, 0)
-            } else {
-                Rgb(255, 255, 255)
-            };
-            let text_color = if !*charging && (0..=LOW_BATTERY).contains(&pct) {
+            let fg = if self.light { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) };
+            let text_color = if !*charging && pct >= 0 && pct <= LOW_BATTERY {
                 Rgb(240, 50, 60)
             } else {
                 fg
             };
-            let label = if pct < 0 {
-                "?".to_string()
-            } else {
-                pct.to_string()
-            };
+            let label = if pct < 0 { "?".to_string() } else { pct.to_string() };
 
             let existing = self.slots.iter_mut().find(|s| s.uid == *uid);
             match existing {
@@ -430,21 +402,7 @@ pub fn select_event() -> u32 {
 
 /// 根据设备名猜类别（原项目的 `GuessKind`，用于没有插件的蓝牙等设备）。
 pub fn guess_kind(name: &str) -> Kind {
-    let n = name.to_lowercase();
-    let has = |s: &str| n.contains(s);
-    if has("mouse") || has("mice") || has("trackball") {
-        return Kind::Mouse;
-    }
-    if has("keyboard") || has("keys") {
-        return Kind::Keyboard;
-    }
-    if has("controller") || has("gamepad") || has("xbox") || has("dualsense") || has("dualshock") {
-        return Kind::Gamepad;
-    }
-    if has("head") || has("buds") || has("pods") || has("ear") || has("audio") {
-        return Kind::Headset;
-    }
-    Kind::Other
+    crate::names::kind_from_name(name).unwrap_or(Kind::Other)
 }
 
 #[allow(dead_code)]

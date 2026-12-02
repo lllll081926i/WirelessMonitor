@@ -29,17 +29,10 @@ pub fn update_registration(hwnd: HWND, mut registered: u8, wanted: u8) -> u8 {
         let device = RAWINPUTDEVICE {
             usUsagePage: 0x01,
             usUsage: usage,
-            dwFlags: if enabled {
-                RIDEV_INPUTSINK
-            } else {
-                RIDEV_REMOVE
-            },
+            dwFlags: if enabled { RIDEV_INPUTSINK } else { RIDEV_REMOVE },
             hwndTarget: if enabled { hwnd } else { std::ptr::null_mut() },
         };
-        if unsafe {
-            RegisterRawInputDevices(&device, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32)
-        } != 0
-        {
+        if unsafe { RegisterRawInputDevices(&device, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32) } != 0 {
             registered ^= kind;
         }
     }
@@ -63,29 +56,15 @@ pub fn on_input(lp: LPARAM, wanted: u8) -> u8 {
             return 0;
         }
         match raw.header.dwType {
-            RIM_TYPEMOUSE
-                if wanted & MOUSE != 0
-                    && got >= header_size + std::mem::size_of::<RAWMOUSE>() as u32 =>
-            {
+            RIM_TYPEMOUSE if wanted & MOUSE != 0 && got >= header_size + std::mem::size_of::<RAWMOUSE>() as u32 => {
                 let mouse = &raw.data.mouse;
                 let flags = mouse.Anonymous.Anonymous.usButtonFlags as u32;
                 let moved = mouse.lLastX != 0 || mouse.lLastY != 0;
-                if moved || flags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN) != 0 {
-                    MOUSE
-                } else {
-                    0
-                }
+                if moved || flags & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN) != 0 { MOUSE } else { 0 }
             }
-            RIM_TYPEKEYBOARD
-                if wanted & KEYBOARD != 0
-                    && got >= header_size + std::mem::size_of::<RAWKEYBOARD>() as u32 =>
-            {
+            RIM_TYPEKEYBOARD if wanted & KEYBOARD != 0 && got >= header_size + std::mem::size_of::<RAWKEYBOARD>() as u32 => {
                 let kb = &raw.data.keyboard;
-                if kb.VKey != 0xFF {
-                    KEYBOARD
-                } else {
-                    0
-                }
+                if kb.VKey != 0xFF { KEYBOARD } else { 0 }
             }
             _ => 0,
         }

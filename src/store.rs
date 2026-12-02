@@ -9,9 +9,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::plugin::Kind;
+use crate::plugin::{Form, Kind};
 
 /// 配置文件名（与 exe 同目录）。
 pub const FILE_NAME: &str = "WirelessMonitor.cfg";
@@ -40,9 +40,7 @@ fn code_kind(v: u8) -> Kind {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('\t', "\\t")
-        .replace('\n', "\\n")
+    s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n")
 }
 
 fn unescape(s: &str) -> String {
@@ -79,6 +77,8 @@ pub struct CachedDevice {
     pub shown: bool,
     /// 上次成功读取的时间（Unix 秒）。
     pub last_seen: u64,
+    /// 用户手动指定的图标；`None` = 按设备名 / 类别自动判断。
+    pub icon: Option<Form>,
 }
 
 impl CachedDevice {
@@ -94,6 +94,8 @@ pub struct Store {
     pub h_offset: i32,
     pub v_offset: i32,
     pub interval: u32,
+    /// 任务栏上最多同时显示几台设备。0 或超过 5 都按 5 处理。
+    pub max_shown: u32,
     pub devices: Vec<CachedDevice>,
     /// 插件 id → 是否启用（旧字段，保留兼容）。
     pub plugins: BTreeMap<String, bool>,
@@ -107,11 +109,30 @@ impl Default for Store {
             h_offset: DEFAULT_H_OFFSET,
             v_offset: 0,
             interval: 15,
+        max_shown: 5,
             devices: Vec::new(),
             plugins: BTreeMap::new(),
             path: PathBuf::new(),
         }
     }
+}
+
+/// 程序目录写不进时的退路：`%LOCALAPPDATA%\WirelessMonitor\WirelessMonitor.cfg`。
+///
+/// 装到 `Program Files` 时 exe 同目录对普通用户只读，设置会静默丢失，
+/// 这时改写到用户目录，下次启动优先读回退位置。
+fn fallback_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join("WirelessMonitor").join(FILE_NAME))
+}
+
+fn write_cfg(path: &Path, text: &str) -> bool {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    fs::File::create(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .is_ok()
 }
 
 impl Store {
@@ -128,13 +149,17 @@ impl Store {
 
     pub fn load() -> Store {
         let path = Store::path();
-        let mut store = Store {
-            path: path.clone(),
-            ..Default::default()
-        };
+        let mut store = Store::default();
+        store.path = path.clone();
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,
-            Err(_) => return store,
+            Err(_) => match fallback_path().and_then(|p| fs::read_to_string(&p).ok().map(|t| (p, t))) {
+                Some((p, t)) => {
+                    store.path = p;
+                    t
+                }
+                None => return store,
+            },
         };
         for line in text.lines() {
             let line = line.trim();
@@ -149,10 +174,13 @@ impl Store {
                 "h_offset" => store.h_offset = value.trim().parse().unwrap_or(DEFAULT_H_OFFSET),
                 "v_offset" => store.v_offset = value.trim().parse().unwrap_or(0),
                 "interval" => store.interval = value.trim().parse().unwrap_or(15),
+            "max_shown" => store.max_shown = value.trim().parse().unwrap_or(5),
                 "plugin" => {
                     let mut parts = value.split('\t');
                     if let (Some(id), Some(on)) = (parts.next(), parts.next()) {
-                        store.plugins.insert(unescape(id), on.trim() == "1");
+                        store
+                            .plugins
+                            .insert(unescape(id), on.trim() == "1");
                     }
                 }
                 "device" => {
@@ -166,44 +194,47 @@ impl Store {
         store
     }
 
-    pub fn save(&self) -> bool {
+    pub fn save(&mut self) -> bool {
         if self.path.as_os_str().is_empty() {
             return false;
         }
         let mut out = String::new();
         out.push_str("# 无线设备电量 · 本地配置（与程序同目录，可直接编辑）\n");
-        out.push_str("# 设备字段：插件id\\t名称\\t类别\\t电量\\t充电\\t显示\\t最后读取时间\n");
+        out.push_str(&format!("# 设备字段：插件id\\t名称\\t类别\\t电量\\t充电\\t显示\\t最后读取时间\\t图标（- = 自动）\n"));
         out.push_str(&format!("anchor={}\n", self.anchor));
         out.push_str(&format!("h_offset={}\n", self.h_offset));
         out.push_str(&format!("v_offset={}\n", self.v_offset));
         out.push_str(&format!("interval={}\n", self.interval));
+        out.push_str(&format!("max_shown={}\n", self.max_shown));
         for (id, on) in &self.plugins {
-            out.push_str(&format!(
-                "plugin={}\t{}\n",
-                escape(id),
-                if *on { 1 } else { 0 }
-            ));
+            out.push_str(&format!("plugin={}\t{}\n", escape(id), if *on { 1 } else { 0 }));
         }
         for d in &self.devices {
             out.push_str(&format!(
-                "device={}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "device={}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 escape(&d.plugin_id),
                 escape(&d.name),
                 kind_code(d.kind),
-                d.percent
-                    .map(|p| p.to_string())
-                    .unwrap_or_else(|| "-".into()),
+                d.percent.map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
                 if d.charging { 1 } else { 0 },
                 if d.shown { 1 } else { 0 },
-                d.last_seen
+                d.last_seen,
+                d.icon.map(|f| f.code().to_string()).unwrap_or_else(|| "-".into())
             ));
         }
-        if let Some(dir) = self.path.parent() {
-            let _ = fs::create_dir_all(dir);
+        if write_cfg(&self.path, &out) {
+            return true;
         }
-        fs::File::create(&self.path)
-            .and_then(|mut file| file.write_all(out.as_bytes()))
-            .is_ok()
+        // 程序目录不可写（装在 Program Files 下）：退到用户目录
+        let Some(fallback) = fallback_path() else {
+            return false;
+        };
+        if write_cfg(&fallback, &out) {
+            self.path = fallback;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn device(&self, key: &str) -> Option<&CachedDevice> {
@@ -237,8 +268,7 @@ impl Store {
         match self.devices.iter_mut().find(|d| d.key == key) {
             Some(d) => {
                 let retained_percent = percent.or(d.percent);
-                let changed =
-                    d.percent != retained_percent || d.charging != charging || d.kind != kind;
+                let changed = d.percent != retained_percent || d.charging != charging || d.kind != kind;
                 d.percent = retained_percent;
                 d.charging = charging;
                 d.kind = kind;
@@ -255,6 +285,7 @@ impl Store {
                     charging,
                     shown: true,
                     last_seen: now,
+                    icon: None,
                 });
                 true
             }
@@ -272,7 +303,7 @@ impl Store {
                 None => seen.push((d.plugin_id.clone(), d.last_seen)),
             }
         }
-        seen.sort_by_key(|slot| std::cmp::Reverse(slot.1));
+        seen.sort_by(|a, b| b.1.cmp(&a.1));
         seen.into_iter().map(|(id, _)| id).collect()
     }
 
@@ -305,6 +336,7 @@ fn parse_device(value: &str) -> Option<CachedDevice> {
     let charging = parts[4].trim() == "1";
     let shown = parts[5].trim() == "1";
     let last_seen = parts[6].trim().parse().unwrap_or(0);
+    let icon = parts.get(7).and_then(|v| v.trim().parse::<u8>().ok()).and_then(Form::from_code);
     Some(CachedDevice {
         key: CachedDevice::make_key(&plugin_id, &name),
         plugin_id,
@@ -314,5 +346,6 @@ fn parse_device(value: &str) -> Option<CachedDevice> {
         charging,
         shown,
         last_seen,
+        icon,
     })
 }

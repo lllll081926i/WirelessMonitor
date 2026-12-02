@@ -39,14 +39,14 @@ pub struct DareuA950;
 impl DareuA950 {
     pub const ID: &'static str = "dareu-a950";
 
-    fn cmd_channel(collections: &[HidCollection]) -> Option<&HidCollection> {
+    fn cmd_channel<'a>(collections: &'a [HidCollection]) -> Option<&'a HidCollection> {
         collections
             .iter()
             .find(|c| c.usage_page == USAGE_PAGE_CMD)
             .or_else(|| collections.iter().find(|c| c.usage_page == USAGE_PAGE_RESP))
     }
 
-    fn resp_channel(collections: &[HidCollection]) -> Option<&HidCollection> {
+    fn resp_channel<'a>(collections: &'a [HidCollection]) -> Option<&'a HidCollection> {
         collections
             .iter()
             .find(|c| c.usage_page == USAGE_PAGE_RESP)

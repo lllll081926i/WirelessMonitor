@@ -6,6 +6,7 @@
 //! ────────────
 //! 显示位置 ▸     右下角 / 最左端 / 居中
 //! 刷新间隔 ▸     关闭 / 5 分钟 / … / 2 小时
+//! 设备图标 ▸     每台设备：自动 / 鼠标 / 键盘 / 手柄 / 头戴耳机 / 入耳式 / 耳麦 / 音箱 / 蓝牙 / 其它
 //! ────────────
 //! 立即刷新
 //! 开机自动启动
@@ -18,12 +19,12 @@
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyMenu, DestroyWindow, GetCursorPos,
-    PostMessageW, SetForegroundWindow, TrackPopupMenu, MF_CHECKED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WM_NULL, WS_EX_TOOLWINDOW, WS_POPUP,
+    PostMessageW, SetForegroundWindow,
+    TrackPopupMenu, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
-use crate::plugin::DeviceState;
+use crate::plugin::{DeviceState, Form};
 use crate::settings;
 use crate::store::{CachedDevice, Store};
 use crate::widget::Anchor;
@@ -37,6 +38,11 @@ const ID_EXIT: usize = 190;
 const ID_ANCHOR_FIRST: usize = 200;
 const ID_INTERVAL_FIRST: usize = 300;
 const ID_DEVICE_FIRST: usize = 500;
+/// 「显示数量」命令号。
+const ID_SHOWN_FIRST: usize = 620;
+/// 图标选择：每台设备占 16 个命令号（0 = 自动，1..=9 = Form::ALL）。
+const ID_ICON_FIRST: usize = 1000;
+const ICON_STRIDE: usize = 16;
 
 /// 刷新间隔候选（分钟）。0 = 不轮询。
 pub const INTERVALS: [(u32, &str); 7] = [
@@ -47,6 +53,19 @@ pub const INTERVALS: [(u32, &str); 7] = [
     (30, "每 30 分钟"),
     (60, "每 1 小时"),
     (120, "每 2 小时"),
+];
+
+/// 最多同时显示几台设备。任务栏空间有限，超过 5 台会挤不下。
+pub const MAX_SHOWN_LIMIT: u32 = 5;
+
+/// 「显示数量」候选。
+pub const SHOWN_COUNTS: [(u32, &str); 6] = [
+    (1, "只显示 1 台"),
+    (2, "最多 2 台"),
+    (3, "最多 3 台"),
+    (4, "最多 4 台"),
+    (5, "最多 5 台（上限）"),
+    (0, "全部显示"),
 ];
 
 fn wide(s: &str) -> Vec<u16> {
@@ -63,6 +82,7 @@ pub struct MenuModel<'a> {
     pub cached: &'a [CachedDevice],
     pub anchor: Anchor,
     pub interval: u32,
+    pub max_shown: u32,
     pub autostart: bool,
 }
 
@@ -74,22 +94,18 @@ pub enum Action {
     ToggleAutostart,
     SetAnchor(Anchor),
     SetInterval(u32),
+    /// 设置任务栏最多同时显示几台设备（0 = 全部）。
+    SetMaxShown(u32),
     ToggleDevice(usize),
+    /// 给第 i 台设备指定图标；`None` = 恢复自动判断。
+    SetIcon(usize, Option<Form>),
     Exit,
 }
 
-fn kind_glyph(d: &DeviceState) -> &'static str {
-    match d.kind {
-        crate::plugin::Kind::Mouse => "🖱",
-        crate::plugin::Kind::Keyboard => "⌨",
-        crate::plugin::Kind::Gamepad => "🎮",
-        crate::plugin::Kind::Headset => "🎧",
-        crate::plugin::Kind::Other => "•",
-    }
-}
-
-fn status_line(d: &DeviceState) -> String {
-    let mut text = format!("{} {}：", kind_glyph(d), d.name);
+fn status_line(d: &DeviceState, icon: Option<Form>) -> String {
+    // 和任务栏用同一套形状判断：音箱、入耳式在菜单里也能看出来
+    let form = icon.unwrap_or_else(|| crate::plugin::form_of(d.kind, &d.name, d.link));
+    let mut text = format!("{} {}：", form.symbol(), d.name);
     match d.percent() {
         Some(p) => text.push_str(&format!("{}%", p)),
         None => text.push_str("未读取"),
@@ -116,20 +132,8 @@ pub fn show_menu(
 ) -> Action {
     let null = std::ptr::null_mut();
     let parent = unsafe {
-        CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            wide("STATIC").as_ptr(),
-            std::ptr::null(),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            null,
-            null,
-            null,
-            std::ptr::null(),
-        )
+        CreateWindowExW(WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), std::ptr::null(), WS_POPUP,
+            0, 0, 0, 0, null, null, null, std::ptr::null())
     };
     if parent.is_null() {
         return Action::None;
@@ -147,6 +151,18 @@ pub fn show_menu(
             }
             Action::SetInterval(m) => {
                 interval = m;
+                continue;
+            }
+            Action::SetIcon(i, icon) => {
+                if let Some(d) = model.cached.get(i) {
+                    let key = d.key.clone();
+                    for entry in store.devices.iter_mut() {
+                        if entry.key == key {
+                            entry.icon = icon;
+                        }
+                    }
+                    push_to_widget(model, store);
+                }
                 continue;
             }
             Action::ToggleDevice(i) => {
@@ -183,8 +199,11 @@ fn push_to_widget(model: &MenuModel<'_>, store: &Store) {
         let percent = live.and_then(|s| s.percent()).or(d.percent);
         let charging = live.map(|s| s.charging()).unwrap_or(d.charging);
         let offline = live.map(|s| s.offline()).unwrap_or(true);
+        let link = live.map(|s| s.link).unwrap_or(crate::plugin::Link::Receiver24G);
+        let icon = store.device(&d.key).and_then(|x| x.icon);
         items.push(crate::widget::Item {
             kind: d.kind,
+            form: icon.unwrap_or_else(|| crate::plugin::form_of(d.kind, &d.name, link)),
             percent,
             charging,
             dim: false,
@@ -231,14 +250,18 @@ unsafe fn show_once(
         // 找到本次读到的同款设备，拿它的实时状态做提示
         let live = model.devices.iter().find(|s| s.name == d.name);
         let on = store.device(&d.key).map(|x| x.shown).unwrap_or(true);
+        let icon = store.device(&d.key).and_then(|x| x.icon);
         let text = match live {
-            Some(s) => status_line(s),
+            Some(s) => status_line(s, icon),
             None => {
                 let pct = d
                     .percent
                     .map(|p| format!("{}%", p))
                     .unwrap_or_else(|| "--".into());
-                format!("{} {}：{}  [未连接]", kind_of(d), d.name, pct)
+                let form = icon.unwrap_or_else(|| {
+                    crate::plugin::form_of(d.kind, &d.name, crate::plugin::Link::Receiver24G)
+                });
+                format!("{} {}：{}  [未连接]", form.symbol(), d.name, pct)
             }
         };
         let line = wide(&text);
@@ -252,6 +275,37 @@ unsafe fn show_once(
     }
 
     AppendMenuW(root, MF_SEPARATOR, 0, std::ptr::null());
+
+    // ---- 设备图标：每台设备一个子菜单（自动 / 9 种形状）----
+    let icons = CreatePopupMenu();
+    if model.cached.is_empty() {
+        let text = wide("未找到设备");
+        AppendMenuW(icons, MF_STRING | MF_GRAYED, 0, text.as_ptr());
+    }
+    for (i, d) in model.cached.iter().enumerate() {
+        let current = store.device(&d.key).and_then(|x| x.icon);
+        let sub = CreatePopupMenu();
+        let auto = wide("自动（按设备名判断）");
+        let flags = MF_STRING | if current.is_none() { MF_CHECKED } else { 0 };
+        AppendMenuW(sub, flags, ID_ICON_FIRST + i * ICON_STRIDE, auto.as_ptr());
+        for (j, form) in Form::ALL.iter().enumerate() {
+            let text = wide(form.label());
+            let flags = MF_STRING | if current == Some(*form) { MF_CHECKED } else { 0 };
+            AppendMenuW(
+                sub,
+                flags,
+                ID_ICON_FIRST + i * ICON_STRIDE + j + 1,
+                text.as_ptr(),
+            );
+        }
+        let form = current.unwrap_or_else(|| {
+            crate::plugin::form_of(d.kind, &d.name, crate::plugin::Link::Receiver24G)
+        });
+        let title = wide(&format!("{} {}", form.symbol(), shorten(&d.name, 22)));
+        AppendMenuW(icons, MF_POPUP, sub as usize, title.as_ptr());
+    }
+    let text = wide("设备图标");
+    AppendMenuW(root, MF_POPUP, icons as usize, text.as_ptr());
 
     // ---- 显示位置 ----
     let pos = CreatePopupMenu();
@@ -272,6 +326,16 @@ unsafe fn show_once(
     }
     let text = wide("刷新间隔");
     AppendMenuW(root, MF_POPUP, refresh as usize, text.as_ptr());
+
+    // ---- 显示数量 ----
+    let count = CreatePopupMenu();
+    for (i, (n, label)) in SHOWN_COUNTS.iter().enumerate() {
+        let text = wide(label);
+        let flags = MF_STRING | if *n == model.max_shown { MF_CHECKED } else { 0 };
+        AppendMenuW(count, flags, ID_SHOWN_FIRST + i, text.as_ptr());
+    }
+    let text = wide(&format!("显示数量（当前 {}）", shown_label(model.max_shown)));
+    AppendMenuW(root, MF_POPUP, count as usize, text.as_ptr());
 
     AppendMenuW(root, MF_SEPARATOR, 0, std::ptr::null());
 
@@ -311,18 +375,34 @@ unsafe fn show_once(
         c if (ID_INTERVAL_FIRST..ID_INTERVAL_FIRST + INTERVALS.len()).contains(&c) => {
             Action::SetInterval(INTERVALS[c - ID_INTERVAL_FIRST].0)
         }
-        c if c >= ID_DEVICE_FIRST => Action::ToggleDevice(c - ID_DEVICE_FIRST),
+        c if (ID_SHOWN_FIRST..ID_SHOWN_FIRST + SHOWN_COUNTS.len()).contains(&c) => {
+            Action::SetMaxShown(SHOWN_COUNTS[c - ID_SHOWN_FIRST].0)
+        }
+        c if c >= ID_ICON_FIRST => {
+            let idx = c - ID_ICON_FIRST;
+            let slot = idx % ICON_STRIDE;
+            let icon = if slot == 0 {
+                None
+            } else {
+                Form::from_code((slot - 1) as u8)
+            };
+            Action::SetIcon(idx / ICON_STRIDE, icon)
+        }
+        c if (ID_DEVICE_FIRST..ID_ICON_FIRST).contains(&c) => {
+            Action::ToggleDevice(c - ID_DEVICE_FIRST)
+        }
         _ => Action::None,
     }
 }
 
-fn kind_of(d: &CachedDevice) -> &'static str {
-    match d.kind {
-        crate::plugin::Kind::Mouse => "🖱",
-        crate::plugin::Kind::Keyboard => "⌨",
-        crate::plugin::Kind::Gamepad => "🎮",
-        crate::plugin::Kind::Headset => "🎧",
-        crate::plugin::Kind::Other => "•",
+/// 菜单里设备名太长会把子菜单撑得很宽，截断到 n 个字符。
+fn shorten(name: &str, n: usize) -> String {
+    let mut chars = name.chars();
+    let head: String = chars.by_ref().take(n).collect();
+    if chars.next().is_some() {
+        format!("{}…", head)
+    } else {
+        head
     }
 }
 
@@ -340,6 +420,29 @@ pub fn load_interval(store: &Store) -> u32 {
 
 pub fn load_anchor(store: &Store) -> Anchor {
     Anchor::from_u32(store.anchor)
+}
+
+/// 把配置里的「显示数量」规范成有效值。
+///
+/// 0 = 全部显示；超过上限一律按上限算，避免旧配置或手改文件把任务栏撑爆。
+pub fn load_max_shown(store: &Store) -> u32 {
+    if store.max_shown == 0 {
+        0
+    } else {
+        store.max_shown.min(MAX_SHOWN_LIMIT)
+    }
+}
+
+/// 「显示数量」的简短中文描述（用于菜单项标题）。
+pub fn shown_label(n: u32) -> &'static str {
+    match n {
+        1 => "1 台",
+        2 => "2 台",
+        3 => "3 台",
+        4 => "4 台",
+        5 => "5 台",
+        _ => "全部",
+    }
 }
 
 pub fn autostart_enabled() -> bool {

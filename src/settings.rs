@@ -16,10 +16,7 @@ const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "WirelessMonitor";
 
 fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
+    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
 fn exe_path() -> String {
@@ -78,8 +75,7 @@ pub fn set_autostart(on: bool) {
     unsafe {
         let mut key: HKEY = std::ptr::null_mut();
         let sub = wide(RUN_KEY);
-        if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_SET_VALUE, &mut key)
-            != ERROR_SUCCESS
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_SET_VALUE, &mut key) != ERROR_SUCCESS
         {
             return;
         }

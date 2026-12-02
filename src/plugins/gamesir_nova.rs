@@ -44,7 +44,7 @@ pub struct GameSirNova;
 impl GameSirNova {
     pub const ID: &'static str = "gamesir-nova";
 
-    fn channel(collections: &[HidCollection]) -> Option<&HidCollection> {
+    fn channel<'a>(collections: &'a [HidCollection]) -> Option<&'a HidCollection> {
         collections
             .iter()
             .find(|c| c.usage_page == USAGE_PAGE && c.usage == USAGE)
@@ -79,9 +79,9 @@ impl BatteryPlugin for GameSirNova {
     }
 
     fn matches(&self, collections: &[HidCollection]) -> bool {
-        collections
-            .iter()
-            .any(|c| c.vid == VID && c.usage_page == USAGE_PAGE && c.usage == USAGE)
+        collections.iter().any(|c| {
+            c.vid == VID && c.usage_page == USAGE_PAGE && c.usage == USAGE
+        })
     }
 
     fn link(&self, _collections: &[HidCollection]) -> Link {

@@ -1,34 +1,10 @@
-//! 插件契约。
+//! 插件契约：一个设备型号 = 一个 `BatteryPlugin` 实现，在 `registry.rs` 里登记一行。
 //!
-//! # 怎么加一台设备
-//!
-//! 1. 在 `src/plugins/` 建一个文件，照 `_template.rs` 填空；
-//! 2. 在 `src/plugins/mod.rs` 的 `all()` 里加一行。
-//!
-//! 没有注册表文件、没有配置、没有动态加载 —— 编译期注册，加一个插件就是加一个模块。
-//!
-//! # 硬性约束
-//!
-//! * **只读**。trait 不提供任何写设备的入口，`poll()` 只允许发查询命令。
-//! * **无状态**。每次 `poll()` 都是独立的一次查询，插件不保存连接、不保存上次结果。
-//! * **自己开自己关**。插件内部打开 HID 句柄，用完必须关闭（`HidDev` 的 `Drop` 会处理）。
-//! * **不阻塞太久**。单次 `poll()` 应在 2 秒内返回，超时就当读不到。
-//! * **`matches()` 要严格**。同一个接收器往往暴露 5~8 个 HID 集合，
-//!   只比对 VID/PID 会把无关集合也认领进来，之后 `read()` 必然报错。
-//!
-//! # 三个必答题
-//!
-//! 写一个插件前先确认这三件事，`README` 里也要求写清楚：
-//!
-//! | 问题 | 对应实现 |
-//! |---|---|
-//! | 电量在哪个字节？ | `poll()` 返回的 `Reading::percent` |
-//! | 充电状态怎么判定？ | 应答帧里有位就填 `Reading::charging`；没有就实现 `charging()` |
-//! | 设备休眠时是什么表现？ | 超时 / 错误码 / 回缓存值，决定返回 `None` 还是带 `note` 的 `Reading` |
+//! 插件只允许**只读查询**。接口刻意不提供任何写入口，避免误改设备持久配置。
 
 use crate::hid::HidCollection;
 
-/// 设备类别，决定任务栏上显示的图标字形与排序。
+/// 设备类别，决定任务栏上显示的图标字形。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Mouse,
@@ -49,25 +25,16 @@ impl Kind {
             Kind::Other => 4,
         }
     }
-
-    /// 中文名，用于菜单与命令行输出。
-    pub fn label(self) -> &'static str {
-        match self {
-            Kind::Mouse => "鼠标",
-            Kind::Keyboard => "键盘",
-            Kind::Gamepad => "手柄",
-            Kind::Headset => "耳机",
-            Kind::Other => "设备",
-        }
-    }
 }
 
-/// 读取方式，仅用于界面提示，不影响逻辑。
+/// 读取方式，仅用于界面提示。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Link {
     Receiver24G,
     Wired,
     Bluetooth,
+    /// 走 HID 标准电量字段，具体是接收器还是蓝牙由系统决定，插件不去猜。
+    Hid,
 }
 
 impl Link {
@@ -76,47 +43,152 @@ impl Link {
             Link::Receiver24G => "2.4G 接收器",
             Link::Wired => "USB 有线",
             Link::Bluetooth => "蓝牙",
+            Link::Hid => "HID 标准报表",
+        }
+    }
+}
+
+/// 任务栏图标形状。
+///
+/// 比 `Kind` 更细：同为耳机，头戴式、入耳式、带麦克风的耳麦画法不一样。
+/// 由设备名和连接方式推断（见 [`form_of`]），不额外占存储字段。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Form {
+    Mouse,
+    Keyboard,
+    Gamepad,
+    /// 头戴式耳机（没有麦克风的画法）
+    Headphone,
+    /// 入耳式 / 真无线
+    Earbuds,
+    /// 带麦克风的耳麦
+    HeadsetMic,
+    /// 音箱
+    Speaker,
+    /// 蓝牙设备（类别未知）
+    Bluetooth,
+    /// 其它设备
+    Device,
+}
+
+impl Form {
+    /// 菜单里的排列顺序（也是配置文件里的编码顺序，不要随便调）。
+    pub const ALL: [Form; 9] = [
+        Form::Mouse,
+        Form::Keyboard,
+        Form::Gamepad,
+        Form::Headphone,
+        Form::Earbuds,
+        Form::HeadsetMic,
+        Form::Speaker,
+        Form::Bluetooth,
+        Form::Device,
+    ];
+
+    /// 菜单显示名。
+    pub fn label(self) -> &'static str {
+        match self {
+            Form::Mouse => "鼠标",
+            Form::Keyboard => "键盘",
+            Form::Gamepad => "手柄",
+            Form::Headphone => "头戴耳机",
+            Form::Earbuds => "入耳式 / 真无线",
+            Form::HeadsetMic => "耳麦（带麦克风）",
+            Form::Speaker => "音箱",
+            Form::Bluetooth => "蓝牙设备",
+            Form::Device => "其它设备",
+        }
+    }
+
+    pub fn code(self) -> u8 {
+        match self {
+            Form::Mouse => 0,
+            Form::Keyboard => 1,
+            Form::Gamepad => 2,
+            Form::Headphone => 3,
+            Form::Earbuds => 4,
+            Form::HeadsetMic => 5,
+            Form::Speaker => 6,
+            Form::Bluetooth => 7,
+            Form::Device => 8,
+        }
+    }
+
+    pub fn from_code(v: u8) -> Option<Form> {
+        Form::ALL.get(v as usize).copied()
+    }
+
+    /// 候选字形：先用第一个，字体里没有这个字形（旧版 Windows）就往后退。
+    pub fn glyphs(self) -> &'static [char] {
+        match self {
+            Form::Mouse => &['\u{E962}'],
+            Form::Keyboard => &['\u{E765}'],
+            Form::Gamepad => &['\u{E7FC}'],
+            Form::Headphone => &['\u{ED30}', '\u{E7F6}'],
+            Form::Earbuds => &['\u{F27C}', '\u{E7F6}'],
+            Form::HeadsetMic => &['\u{E95B}', '\u{ED30}', '\u{E7F6}'],
+            Form::Speaker => &['\u{E7F5}', '\u{E8D6}'],
+            Form::Bluetooth => &['\u{E702}', '\u{E772}'],
+            Form::Device => &['\u{E772}'],
+        }
+    }
+
+    /// 菜单等纯文本场合用的近似字符。
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Form::Mouse => "🖱",
+            Form::Keyboard => "⌨",
+            Form::Gamepad => "🎮",
+            Form::Headphone | Form::Earbuds | Form::HeadsetMic => "🎧",
+            Form::Speaker => "🔊",
+            Form::Bluetooth => "蓝牙",
+            Form::Device => "•",
+        }
+    }
+}
+
+/// 按名字、类别、连接方式推断图标形状。
+///
+/// 名字里的型号特征最准（`WH-1000XM5`、`FreeBuds Pro`、`JBL Flip`），
+/// 见 [`crate::names`] 的品牌特征表；名字看不出来时再退回类别。
+pub fn form_of(kind: Kind, name: &str, link: Link) -> Form {
+    if let Some(form) = crate::names::form_from_name(name) {
+        return form;
+    }
+    match kind {
+        Kind::Mouse => Form::Mouse,
+        Kind::Keyboard => Form::Keyboard,
+        Kind::Gamepad => Form::Gamepad,
+        Kind::Headset => Form::Headphone,
+        Kind::Other => {
+            if link == Link::Bluetooth {
+                Form::Bluetooth
+            } else {
+                Form::Device
+            }
         }
     }
 }
 
 /// 一次电量查询的结果。
-///
-/// 用 builder 构造，比一堆 `struct` 字面量好读：
-///
-/// ```ignore
-/// Some(Reading::new(87).charging(true))
-/// Some(Reading::unread("设备休眠，按一下鼠标键后自动重读"))
-/// ```
 #[derive(Clone, Debug, Default)]
 pub struct Reading {
-    /// 0..=100；`None` 表示这次没读到数值（界面显示 `?`）。
+    /// 0..=100；`None` 表示这次没读到数值。
     pub percent: Option<u8>,
     pub charging: bool,
     /// 设备侧在线位。`Some(false)` = 休眠/离线，此时 `percent` 可能是接收器缓存值。
     pub online: Option<bool>,
-    /// 附加说明，显示在悬停提示里。
+    /// 附加说明，例如「缓存值」「休眠中」。
     pub note: Option<String>,
 }
 
 impl Reading {
-    /// 读到了有效电量。
     pub fn new(percent: u8) -> Self {
         Reading {
             percent: Some(percent.min(100)),
             charging: false,
             online: Some(true),
             note: None,
-        }
-    }
-
-    /// 没读到电量，但想说明原因（休眠、超时、固件拒绝……）。
-    pub fn unread(note: impl Into<String>) -> Self {
-        Reading {
-            percent: None,
-            charging: false,
-            online: Some(false),
-            note: Some(note.into()),
         }
     }
 
@@ -139,12 +211,10 @@ impl Reading {
 /// 传给插件的一次查询上下文。
 pub struct Probe<'a> {
     /// 本次枚举到的、属于同一 VID/PID 的全部 HID 集合。
-    ///
-    /// 插件自己挑要用的那几个（通常按 `usage_page` / `usage` 筛）。
     pub collections: &'a [HidCollection],
-    /// 界面名字，来自设备的产品字符串。
+    /// 界面名字（通常来自产品字符串）。
     pub name: String,
-    /// 用户为该插件保存的设置（目前尚未有插件使用）。
+    /// 用户为该插件保存的设置。
     pub config: &'a PluginConfig,
 }
 
@@ -164,7 +234,7 @@ impl OptionKind {
 
 /// 插件声明的一项设置，界面会自动生成勾选项。
 pub struct PluginOption {
-    /// 持久化用的键名。
+    /// 持久化用的键名（注册表值名）。
     pub key: &'static str,
     /// 中文显示名。
     pub label: &'static str,
@@ -216,52 +286,30 @@ impl PluginConfig {
 }
 
 /// 一个设备插件。
-///
-/// 实现顺序：`id` / `kind` 决定身份，`matches` 决定认领，`poll` 干活。
 pub trait BatteryPlugin: Sync {
-    // ---- 身份（必须有） ----
-
-    /// 插件短标识。要求全局唯一，只用小写字母、数字和连字符。
-    ///
-    /// 同时是本地配置里的持久化键，**改名会导致用户已有的显示开关失效**。
+    /// 插件短标识，同时作为设置存储里的键。
     fn id(&self) -> &'static str;
 
     /// 设备找不到时使用的兜底显示名。
     fn display_name(&self) -> &'static str;
 
-    /// 设备类别，决定图标与排序。
     fn kind(&self) -> Kind;
 
-    // ---- 认领（必须有） ----
-
-    /// 该插件认领哪些集合。
-    ///
-    /// 参数只包含**同一 VID/PID 下**的集合（调用方已经按 VID/PID 分好组）。
-    /// 必须同时校验 `usage_page` 与 `usage`：同一个接收器往往暴露 5~8 个集合，
-    /// 只比对 VID/PID 会认领到无法收发厂商命令的那几个。
+    /// 该插件认领哪些集合（`collections` 只含同一 VID/PID 下的集合）。
     fn matches(&self, collections: &[HidCollection]) -> bool;
 
-    // ---- 查询（必须有） ----
-
     /// 只读查询一次电量。
-    ///
-    /// * 读到 → `Some(Reading::new(..))`
-    /// * 没读到 → `Some(Reading::unread("原因"))` 或直接 `None`
-    ///
-    /// 返回 `None` 表示「这台设备这次完全没有响应」，界面会保留上一次的读数。
     fn poll(&self, probe: &Probe<'_>) -> Option<Reading>;
 
-    // ---- 可选覆盖 ----
-
-    /// 连接方式，仅用于提示文本。默认按 2.4G 接收器处理。
+    /// 连接方式，仅用于提示文本。
     fn link(&self, _collections: &[HidCollection]) -> Link {
         Link::Receiver24G
     }
 
-    /// 充电状态的替代来源。
+    /// 充电状态。
     ///
-    /// 协议里**没有充电位**的设备（例如 weisheng 家族的键盘）在这里按连接方式推断。
-    /// 返回值优先于 `Reading::charging`：`Some(x)` 就覆盖，`None` 表示不干预。
+    /// 协议里没给充电位的设备（比如 weisheng 键盘）就靠连接方式推断，
+    /// 由插件自己覆盖实现；不知道就返回 `None`。
     fn charging(&self, _collections: &[HidCollection]) -> Option<bool> {
         None
     }
@@ -271,15 +319,13 @@ pub trait BatteryPlugin: Sync {
         &[]
     }
 
-    /// 调试用：返回一次原始应答帧，供 `--raw` 命令打印。
-    ///
-    /// 不实现也不影响功能，但排错时非常有用 —— 建议所有插件都实现。
+    /// 调试用：返回一次原始应答帧（`--raw` 命令使用）。
     fn debug_raw(&self, _probe: &Probe<'_>) -> Option<Vec<u8>> {
         None
     }
 }
 
-/// 一次轮询得到的一台设备状态（`devices::poll_all` 的产物）。
+/// 一次轮询得到的一台设备状态。
 pub struct DeviceState {
     pub plugin_id: String,
     pub name: String,
@@ -289,7 +335,7 @@ pub struct DeviceState {
 }
 
 impl DeviceState {
-    /// 界面显示用的百分比（本次读到的值）。
+    /// 界面显示用的百分比（可能是上一次成功读到的值）。
     pub fn percent(&self) -> Option<u8> {
         self.reading.as_ref().and_then(|r| r.percent)
     }

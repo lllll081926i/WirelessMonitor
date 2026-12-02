@@ -29,10 +29,7 @@ pub fn claim(plugins: &[Box<dyn BatteryPlugin>]) -> Vec<Claimed> {
     claim_collections(plugins, hid::enumerate())
 }
 
-fn claim_collections(
-    plugins: &[Box<dyn BatteryPlugin>],
-    collections: Vec<HidCollection>,
-) -> Vec<Claimed> {
+fn claim_collections(plugins: &[Box<dyn BatteryPlugin>], collections: Vec<HidCollection>) -> Vec<Claimed> {
     let groups = group(collections);
     let mut out = Vec::new();
     for (_vidpid, members) in groups {
@@ -61,9 +58,7 @@ pub struct Inventory {
 
 impl Inventory {
     pub fn refresh(&mut self, plugins: &[Box<dyn BatteryPlugin>], force: bool) {
-        let Some(paths) = hid::interface_paths() else {
-            return;
-        };
+        let Some(paths) = hid::interface_paths() else { return };
         if !force && self.paths.as_ref() == Some(&paths) {
             return;
         }
@@ -72,44 +67,20 @@ impl Inventory {
         crate::log("HID 接口详情已更新");
     }
 
-    pub fn poll_all(
-        &self,
-        plugins: &[Box<dyn BatteryPlugin>],
-        config: &PluginConfig,
-        priority: &[String],
-    ) -> Vec<DeviceState> {
+    pub fn poll_all(&self, plugins: &[Box<dyn BatteryPlugin>], config: &PluginConfig, priority: &[String]) -> Vec<DeviceState> {
         poll_claimed(plugins, config, priority, self.claimed.iter())
     }
 
-    pub fn poll_plugins(
-        &self,
-        plugins: &[Box<dyn BatteryPlugin>],
-        config: &PluginConfig,
-        ids: &[String],
-    ) -> Vec<DeviceState> {
-        poll_claimed(
-            plugins,
-            config,
-            &[],
-            self.claimed
-                .iter()
-                .filter(|device| ids.iter().any(|id| id == plugins[device.plugin].id())),
-        )
+    pub fn poll_plugins(&self, plugins: &[Box<dyn BatteryPlugin>], config: &PluginConfig, ids: &[String]) -> Vec<DeviceState> {
+        poll_claimed(plugins, config, &[], self.claimed.iter().filter(|device| {
+            ids.iter().any(|id| id == plugins[device.plugin].id())
+        }))
     }
 
-    pub fn poll_gamepads(
-        &self,
-        plugins: &[Box<dyn BatteryPlugin>],
-        config: &PluginConfig,
-    ) -> Vec<DeviceState> {
-        poll_claimed(
-            plugins,
-            config,
-            &[],
-            self.claimed
-                .iter()
-                .filter(|device| plugins[device.plugin].kind() == Kind::Gamepad),
-        )
+    pub fn poll_gamepads(&self, plugins: &[Box<dyn BatteryPlugin>], config: &PluginConfig) -> Vec<DeviceState> {
+        poll_claimed(plugins, config, &[], self.claimed.iter().filter(|device| {
+            plugins[device.plugin].kind() == Kind::Gamepad
+        }))
     }
 }
 
@@ -134,7 +105,10 @@ fn poll_claimed<'a>(
     let mut claimed: Vec<&Claimed> = claimed.collect();
     claimed.sort_by_key(|c| {
         let id = plugins[c.plugin].id();
-        priority.iter().position(|p| p == id).unwrap_or(usize::MAX)
+        priority
+            .iter()
+            .position(|p| p == id)
+            .unwrap_or(usize::MAX)
     });
     let mut states = Vec::new();
     for c in claimed {
@@ -169,4 +143,27 @@ fn poll_claimed<'a>(
             .then_with(|| a.name.cmp(&b.name))
     });
     states
+}
+
+/// 跑一遍通用兜底来源，返回新增的设备。
+///
+/// `states` 是本轮厂商插件 / 缓存里已经有的设备：同名的不再重复上报
+/// （同一副耳机常常既有 HID 集合、又有蓝牙电量属性）。
+pub fn poll_fallbacks(
+    fallbacks: &[Box<dyn crate::fallback::Fallback>],
+    plugins: &[Box<dyn BatteryPlugin>],
+    states: &[DeviceState],
+) -> Vec<DeviceState> {
+    let mut taken = crate::fallback::Taken::from_states(states);
+    let mut out = Vec::new();
+    for source in fallbacks {
+        for device in source.poll(&taken, plugins) {
+            if taken.has_name(&device.name) {
+                continue;
+            }
+            taken.push(&device.name);
+            out.push(device);
+        }
+    }
+    out
 }

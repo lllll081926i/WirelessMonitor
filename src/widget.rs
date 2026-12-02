@@ -5,15 +5,14 @@
 //! 不会与 Win11 的隐藏图标面板（`TopLevelWindowForOverflowXamlIsland`）
 //! 这些置顶窗去抢 z-order，展开/收起隐藏图标时也就不会错位或被盖住。
 
-use windows_sys::Win32::Foundation::{GetLastError, HWND, POINT, RECT, SIZE};
-use windows_sys::Win32::Graphics::Gdi::{
+use windows_sys::Win32::Foundation::{GetLastError, HWND, POINT, RECT, SIZE};use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GetDC,
-    GetTextExtentPoint32W, ReleaseDC, ScreenToClient, SelectObject, SetBkMode, SetTextColor,
-    TextOutW, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, RGBQUAD,
+    GetTextExtentPoint32W, ReleaseDC, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TextOutW,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, RGBQUAD,
 };
 use windows_sys::Win32::UI::Controls::{
-    TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW,
-    TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW, WM_MOUSELEAVE,
+    TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTTOOLINFOW, TTF_IDISHWND, TTF_SUBCLASS,
+    TTS_ALWAYSTIP, TTS_NOPREFIX, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -23,13 +22,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, FindWindowW, GetWindow,
     GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW,
     RegisterClassExW, SendMessageW, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWL_STYLE, GW_HWNDPREV, HWND_TOP,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, ULW_ALPHA, WM_CLOSE,
+    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GW_HWNDPREV, GWL_STYLE, HWND_TOP, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, ULW_ALPHA, WM_CLOSE,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETFONT, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::plugin::Kind;
+use crate::plugin::{Form, Kind};
 
 const CLASS_NAME: &str = "WirelessMonitorWidget";
 
@@ -37,6 +35,8 @@ const CLASS_NAME: &str = "WirelessMonitorWidget";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub kind: Kind,
+    /// 图标形状（耳机还分头戴 / 入耳 / 耳麦）。
+    pub form: Form,
     /// 要显示的百分比；`None` 时显示 `?`。
     pub percent: Option<u8>,
     pub charging: bool,
@@ -99,6 +99,7 @@ impl Drop for FontObj {
 
 struct State {
     wnd: HWND,
+    taskbar: HWND,
     tip: HWND,
     notify: HWND,
     click_msg: u32,
@@ -133,7 +134,11 @@ impl State {
             400,
             &["Segoe Fluent Icons", "Segoe MDL2 Assets"],
         );
-        self.font_text = make_font(px(13, dpi), 400, &["Segoe UI Variable Text", "Segoe UI"]);
+        self.font_text = make_font(
+            px(13, dpi),
+            400,
+            &["Segoe UI Variable Text", "Segoe UI"],
+        );
     }
 }
 
@@ -162,17 +167,11 @@ pub fn taskbar_state() -> TaskbarState {
     unsafe {
         let hwnd = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
         let mut bounds: RECT = std::mem::zeroed();
-        let dpi = if hwnd.is_null() {
-            0
-        } else {
+        let dpi = if hwnd.is_null() { 0 } else {
             GetWindowRect(hwnd, &mut bounds);
             GetDpiForWindow(hwnd)
         };
-        TaskbarState {
-            hwnd,
-            dpi,
-            bounds: (bounds.left, bounds.top, bounds.right, bounds.bottom),
-        }
+        TaskbarState { hwnd, dpi, bounds: (bounds.left, bounds.top, bounds.right, bounds.bottom) }
     }
 }
 
@@ -225,15 +224,18 @@ fn accent_charge(st: &State) -> Rgb {
     }
 }
 
-/// 设备类别图标（Segoe Fluent Icons / Segoe MDL2 Assets 共有码位）。
-fn glyph(kind: Kind) -> char {
-    match kind {
-        Kind::Mouse => '\u{E962}',
-        Kind::Keyboard => '\u{E765}',
-        Kind::Gamepad => '\u{E7FC}',
-        Kind::Headset => '\u{E7F6}',
-        Kind::Other => '\u{E772}',
+/// 取该形状在字体里实际存在的字形。
+///
+/// 入耳式（`F27C`）等码位只有 Windows 11 的 Segoe Fluent Icons 才有，
+/// 旧系统上会渲染成空掩膜，这里逐个候选退回到头戴 / 通用图标。
+fn icon_index(st: &State, form: Form) -> usize {
+    for ch in form.glyphs() {
+        let idx = cache_get(&ch.to_string(), &st.font_icon);
+        if cache_at(idx).w > 0 {
+            return idx;
+        }
     }
+    cache_get("\u{E772}", &st.font_icon)
 }
 
 const BOLT: char = '\u{E945}';
@@ -248,20 +250,11 @@ fn make_font(size_px: i32, weight: i32, faces: &[&str]) -> FontObj {
         let name = wide(face);
         let f = unsafe {
             CreateFontW(
-                -size_px,
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
+                -size_px, 0, 0, 0, weight, 0, 0, 0,
                 1, // DEFAULT_CHARSET
-                0,
-                0,
+                0, 0,
                 5, // ANTIALIASED_QUALITY
-                0,
-                name.as_ptr(),
+                0, name.as_ptr(),
             )
         };
         if !f.is_null() {
@@ -404,19 +397,37 @@ impl Canvas {
     }
 }
 
+/// 不走字体掩膜、直接矢量绘制的图形。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Vector {
+    /// 用字体字形掩膜。
+    None,
+    /// 图标库里的线性图标（鼠标/键盘/手柄/耳机…）。
+    Library,
+    /// 充电中的实心闪电。
+    Bolt,
+}
+
 /// 布局里的一块字形。
 struct Piece {
     mask_idx: usize,
     color: Rgb,
     alpha: i32,
     gap_after: i32,
-    /// 实心闪电：不走字形掩膜，直接在画布上填多边形。
-    solid_bolt: bool,
-    /// 这一块的宽度（实心闪电用）。
+    /// 这一块怎么画：字体掩膜，还是矢量绘制。
+    vector: Vector,
+    /// 这一块的宽度（矢量绘制用）。
     width: i32,
-    /// 这一块的高度（实心闪电用）。
+    /// 这一块的高度（矢量绘制用）。
     height: i32,
+    /// 图标形状（`Vector::Library` 时有效）。
+    form: Form,
 }
+
+/// 图标边长（dp）。
+///
+/// 图标库是 24×24 正方形网格，等比缩放到这个边长后居中。
+const ICON_DP: i32 = 15;
 
 /// 充电时代替百分比的实心闪电高度。
 ///
@@ -454,6 +465,44 @@ impl MaskCache {
 
 thread_local! {
     static MASKS: std::cell::RefCell<MaskCache> = std::cell::RefCell::new(MaskCache::default());
+    /// 图标掩膜缓存。图标是纯几何图形，只跟「形状 + 边长」有关，
+    /// 与颜色、主题无关，所以一次光栅化可以反复用。
+    static ICON_MASKS: std::cell::RefCell<Vec<(Form, i32, Mask)>> =
+        std::cell::RefCell::new(Vec::new());
+}
+
+/// 取一个图标的灰度掩膜（带缓存）。
+///
+/// SDF 光栅化的开销跟像素数成正比，15dp@150% 只有 23×23，
+/// 但徽标每次重绘都算一遗没必要 —— 缓存后重绘只做 alpha 混合。
+fn icon_mask(form: Form, size: i32) -> Mask {
+    ICON_MASKS.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((_, _, m)) = c.iter().find(|(f, s, _)| *f == form && *s == size) {
+            return Mask {
+                w: m.w,
+                h: m.h,
+                alpha: m.alpha.clone(),
+            };
+        }
+        let mut alpha = vec![0u8; (size * size).max(0) as usize];
+        let icon = crate::icons::icon_for(form);
+        crate::icons::rasterize(icon, size, size, |x, y, cover| {
+            alpha[(y * size + x) as usize] = (cover * 255.0) as u8;
+        });
+        let mask = Mask {
+            w: size,
+            h: size,
+            alpha,
+        };
+        let out = Mask {
+            w: mask.w,
+            h: mask.h,
+            alpha: mask.alpha.clone(),
+        };
+        c.push((form, size, mask));
+        out
+    })
 }
 
 /// 取一张字形掩膜（带缓存）。
@@ -480,20 +529,22 @@ fn layout(st: &State, width: &mut i32) -> Vec<Piece> {
     let low_color = accent_low(st);
 
     let mut out: Vec<Piece> = Vec::new();
-    // 没有任何设备要显示时不出占位图标：挂件整体隐藏（见 set_items）
+    // 条目由调用方决定：一台设备都没找到时列表为空，窗口整体隐藏
+    // （见 main.rs 的 redraw，此时改用托盘图标兜底）
     for (i, it) in st.items.iter().enumerate() {
         let a = if it.dim { 120 } else { 255 };
         let color = if it.low { low_color } else { fg };
-        let idx = cache_get(&glyph(it.kind).to_string(), &st.font_icon);
-        let m = cache_at(idx);
+        // 设备图标统一走内置图标库：比字体字形更现代，尺寸/线宽可控
+        let side = px(ICON_DP, dpi);
         out.push(Piece {
-            mask_idx: idx,
+            mask_idx: usize::MAX,
             color: fg,
             alpha: a,
-            gap_after: px(3, dpi),
-            solid_bolt: false,
-            width: m.w,
-            height: m.h,
+            gap_after: px(4, dpi),
+            vector: Vector::Library,
+            width: side,
+            height: side,
+            form: it.form,
         });
 
         if it.charging {
@@ -503,9 +554,10 @@ fn layout(st: &State, width: &mut i32) -> Vec<Piece> {
                 color: fg,
                 alpha: a,
                 gap_after: 0,
-                solid_bolt: true,
+                vector: Vector::Bolt,
                 width: (px(BOLT_HEIGHT_DP, dpi) as f32 * BOLT_ASPECT) as i32,
                 height: px(BOLT_HEIGHT_DP, dpi),
+                form: it.form,
             });
         } else {
             let label = match it.percent {
@@ -519,9 +571,10 @@ fn layout(st: &State, width: &mut i32) -> Vec<Piece> {
                 color,
                 alpha: a,
                 gap_after: 0,
-                solid_bolt: false,
+                vector: Vector::None,
                 width: m.w,
                 height: m.h,
+                form: it.form,
             });
         }
         if let Some(last) = out.last_mut() {
@@ -621,11 +674,7 @@ fn paint() {
         if st.hover {
             let inset = px(4, st.dpi);
             let r = px(4, st.dpi);
-            let hc = if st.light {
-                Rgb(0, 0, 0)
-            } else {
-                Rgb(255, 255, 255)
-            };
+            let hc = if st.light { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) };
             let ha = if st.light { 20 } else { 26 };
             for y in inset..(height - inset) {
                 for x in 0..width {
@@ -652,22 +701,19 @@ fn paint() {
 
         let mut x = px(8, st.dpi);
         for p in &pieces {
-            if p.solid_bolt {
-                draw_bolt(
-                    &mut cv,
-                    x,
-                    (height - p.height) / 2,
-                    p.width,
-                    p.height,
-                    p.color,
-                    p.alpha,
-                );
-                x += p.width + p.gap_after;
-                continue;
+            let top = (height - p.height) / 2;
+            match p.vector {
+                Vector::Bolt => draw_bolt(&mut cv, x, top, p.width, p.height, p.color, p.alpha),
+                Vector::Library => {
+                    let mask = icon_mask(p.form, p.width);
+                    cv.draw(&mask, x, top, p.color, p.alpha);
+                }
+                Vector::None => {
+                    let mask = cache_at(p.mask_idx);
+                    cv.draw(&mask, x, (height - mask.h) / 2, p.color, p.alpha);
+                }
             }
-            let mask = cache_at(p.mask_idx);
-            cv.draw(&mask, x, (height - mask.h) / 2, p.color, p.alpha);
-            x += mask.w + p.gap_after;
+            x += p.width + p.gap_after;
         }
 
         let screen = GetDC(std::ptr::null_mut());
@@ -799,9 +845,13 @@ pub fn create(
         unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
 
     unsafe {
-        let taskbar = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+        let taskbar = ready_taskbar();
         if taskbar.is_null() {
-            crate::log("widget: 找不到 Shell_TrayWnd");
+            return false;
+        }
+        // 竖排任务栏（左右停靠）没有横向空间，挂件退回托盘图标模式
+        if !horizontal_taskbar() {
+            crate::log("widget: 任务栏竖排，改用托盘图标");
             return false;
         }
 
@@ -845,9 +895,16 @@ pub fn create(
         // 挂到任务栏下面：这样它的 z-order 完全由任务栏决定，
         // 不会和 Win11 的隐藏图标面板这些顶层窗抢层级。
         // 先 SetParent 再改成 CHILD 样式，避免分层子窗口的兼容问题。
-        SetParent(wnd, taskbar);
+        if !attach_to_taskbar(wnd, taskbar) {
+            DestroyWindow(wnd);
+            return false;
+        }
         let style = GetWindowLongPtrW(wnd, GWL_STYLE) as u32;
-        SetWindowLongPtrW(wnd, GWL_STYLE, ((style & !WS_POPUP) | WS_CHILD) as isize);
+        SetWindowLongPtrW(
+            wnd,
+            GWL_STYLE,
+            ((style & !(WS_POPUP as u32)) | WS_CHILD as u32) as isize,
+        );
         SetWindowPos(
             wnd,
             std::ptr::null_mut(),
@@ -860,6 +917,7 @@ pub fn create(
 
         let state = State {
             wnd,
+            taskbar,
             tip: std::ptr::null_mut(),
             notify,
             click_msg,
@@ -879,7 +937,11 @@ pub fn create(
                 400,
                 &["Segoe Fluent Icons", "Segoe MDL2 Assets"],
             ),
-            font_text: make_font(px(13, dpi), 400, &["Segoe UI Variable Text", "Segoe UI"]),
+            font_text: make_font(
+                px(13, dpi),
+                400,
+                &["Segoe UI Variable Text", "Segoe UI"],
+            ),
             dpi,
         };
         let tip = create_tooltip(notify, wnd);
@@ -940,17 +1002,39 @@ pub fn destroy() {
     }
 }
 
-pub fn alive() -> bool {
-    match s() {
-        Some(st) => unsafe { !st.wnd.is_null() && IsWindow(st.wnd) != 0 },
-        None => false,
+unsafe fn ready_taskbar() -> HWND {
+    let taskbar = taskbar_state();
+    let (left, top, right, bottom) = taskbar.bounds;
+    if taskbar.hwnd.is_null() || right <= left || bottom <= top || IsWindowVisible(taskbar.hwnd) == 0 {
+        return std::ptr::null_mut();
     }
+    taskbar.hwnd
+}
+
+unsafe fn attach_to_taskbar(wnd: HWND, taskbar: HWND) -> bool {
+    use windows_sys::Win32::Foundation::SetLastError;
+    SetLastError(0);
+    SetParent(wnd, taskbar);
+    let error = GetLastError();
+    if !is_attached(wnd, taskbar) {
+        crate::log(&format!("widget: 挂载任务栏失败 err={}", error));
+        return false;
+    }
+    true
+}
+
+unsafe fn is_attached(wnd: HWND, taskbar: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_PARENT};
+    !wnd.is_null() && GetAncestor(wnd, GA_PARENT) == taskbar
+}
+
+pub fn alive() -> bool {
+    s().is_some_and(|st| unsafe { is_attached(st.wnd, st.taskbar) })
 }
 
 /// 更新条目与悬停提示。
 ///
-/// 条目为空（用户在菜单里把设备全关掉）时把挂件整个隐藏，
-/// 不画占位图标，任务栏上就真的什么都不留。
+/// 条目为空（用户在菜单里把设备全关掉）时把挂件整个隐藏，任务栏上什么都不留。
 pub fn set_items(items: Vec<Item>, tooltip: String) {
     let Some(st) = s() else { return };
     if st.tip_text != tooltip {
@@ -1008,11 +1092,7 @@ unsafe fn update_tip() {
     if st.tip.is_null() {
         return;
     }
-    let mut buf: Vec<u16> = st
-        .tip_text
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let mut buf: Vec<u16> = st.tip_text.encode_utf16().chain(std::iter::once(0)).collect();
     let mut ti: TTTOOLINFOW = std::mem::zeroed();
     ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
     ti.hwnd = st.notify;

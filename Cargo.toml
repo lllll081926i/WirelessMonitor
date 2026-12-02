@@ -22,6 +22,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Console",
     "Win32_Storage_FileSystem",
     "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Bluetooth",
+    "Win32_Devices_Properties",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
@@ -29,6 +31,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Input_Ime",
     "Win32_UI_Input",
+    "Win32_UI_Input_XboxController",
     "Win32_UI_HiDpi",
     "Win32_Graphics_Gdi",
 ] }

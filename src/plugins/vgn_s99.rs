@@ -43,7 +43,7 @@ pub struct VgnS99;
 impl VgnS99 {
     pub const ID: &'static str = "vgn-weisheng";
 
-    fn channel(collections: &[HidCollection]) -> Option<&HidCollection> {
+    fn channel<'a>(collections: &'a [HidCollection]) -> Option<&'a HidCollection> {
         collections
             .iter()
             .find(|c| c.usage_page == USAGE_PAGE && c.usage == USAGE)
@@ -97,10 +97,7 @@ impl BatteryPlugin for VgnS99 {
 
     fn link(&self, collections: &[HidCollection]) -> Link {
         // 有线通道最可靠：优先 0x5055（本体），其次 0x5088（dongle）
-        if collections
-            .iter()
-            .any(|c| c.vid == VID && c.pid == PID_WIRED)
-        {
+        if collections.iter().any(|c| c.vid == VID && c.pid == PID_WIRED) {
             Link::Wired
         } else {
             Link::Receiver24G
@@ -111,12 +108,8 @@ impl BatteryPlugin for VgnS99 {
     /// `raw[9]` 恒为 0），所以只能按连接方式判断：
     /// 插着 USB-C 数据线（有线通道 320F:5055）时就是在充电。
     fn charging(&self, collections: &[HidCollection]) -> Option<bool> {
-        let wired = collections
-            .iter()
-            .any(|c| c.vid == VID && c.pid == PID_WIRED);
-        let dongle = collections
-            .iter()
-            .any(|c| c.vid == VID && c.pid == PID_DONGLE);
+        let wired = collections.iter().any(|c| c.vid == VID && c.pid == PID_WIRED);
+        let dongle = collections.iter().any(|c| c.vid == VID && c.pid == PID_DONGLE);
         if wired {
             Some(true)
         } else if dongle {

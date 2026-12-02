@@ -10,13 +10,14 @@ use std::ffi::c_void;
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
-    SetupDiGetDeviceInterfaceDetailW, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO,
-    SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
+    SetupDiGetDeviceInterfaceDetailW, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT,
+    SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W, HDEVINFO,
 };
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
-    HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_GetCaps, HIDD_ATTRIBUTES,
-    HIDP_CAPS, HIDP_STATUS_SUCCESS,
+    HidD_GetInputReport, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature,
+    HidP_GetCaps, HidP_GetUsageValue, HidP_GetValueCaps, HIDD_ATTRIBUTES, HIDP_CAPS,
+    HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidP_Feature, HidP_Input, HIDP_REPORT_TYPE,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
@@ -26,8 +27,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING,
 };
-use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 /// 一个 HID 集合（同一个接收器通常暴露 5~8 个）。
 #[derive(Clone, Debug)]
@@ -48,11 +49,7 @@ pub struct HidCollection {
 
 impl HidCollection {
     pub fn path_string(&self) -> String {
-        let end = self
-            .path
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(self.path.len());
+        let end = self.path.iter().position(|&c| c == 0).unwrap_or(self.path.len());
         String::from_utf16_lossy(&self.path[..end])
     }
 
@@ -434,22 +431,14 @@ impl HidDev {
 
     /// 读特征报表（`report_id` 写入缓冲首字节，语义与 hidapi 一致）。
     pub fn get_feature(&self, report_id: u8, length: u16) -> Option<Vec<u8>> {
-        let len = if length == 0 {
-            self.coll.feat_len
-        } else {
-            length
-        };
+        let len = if length == 0 { self.coll.feat_len } else { length };
         if len == 0 {
             return None;
         }
         let mut buf = vec![0u8; len as usize];
         buf[0] = report_id;
         let ok = unsafe {
-            HidD_GetFeature(
-                self.handle,
-                buf.as_mut_ptr() as *mut c_void,
-                buf.len() as u32,
-            )
+            HidD_GetFeature(self.handle, buf.as_mut_ptr() as *mut c_void, buf.len() as u32)
         };
         if ok {
             Some(buf)
@@ -505,4 +494,129 @@ pub fn product_string(coll: &HidCollection) -> String {
 /// 十六进制路径摘要，用于稳定标识。
 pub fn hex4(v: u16) -> String {
     format!("{:04X}", v)
+}
+
+// ---------------------------------------------------------------------------
+// HID 标准电量字段（通用兜底）
+// ---------------------------------------------------------------------------
+
+/// HID 规范里表示「电量」的几个标准 usage：
+///
+/// * `0x06:0x20` —— Generic Device Controls / Battery Strength（占满电量的百分比）
+/// * `0x85:0x65` —— Battery System / Absolute State Of Charge
+/// * `0x85:0x66` —— Battery System / Remaining Capacity
+///
+/// 这三处是各操作系统（Windows 的 hidclass、Linux 的 hid-input）都认的标准位置，
+/// 不依赖任何厂商私有协议。
+fn is_battery_usage(page: u16, usage: u16) -> bool {
+    (page == 0x06 && usage == 0x20) || (page == 0x85 && usage == 0x65) || (page == 0x85 && usage == 0x66)
+}
+
+impl HidDev {
+    /// 在一种报表类型里找标准电量字段并读一次。
+    ///
+    /// 值按 `LogicalMin..LogicalMax` 归一化到 0..100：
+    /// 大多数设备声明 0..100，也见过声明 0..255 却直接给百分比的产品（苹果）。
+    fn read_standard_battery(&self, report_type: HIDP_REPORT_TYPE, apple_quirk: bool) -> Option<u8> {
+        unsafe {
+            let mut pp: windows_sys::Win32::Devices::HumanInterfaceDevice::PHIDP_PREPARSED_DATA = 0;
+            if !HidD_GetPreparsedData(self.handle, &mut pp) {
+                return None;
+            }
+            let result = (|| {
+                let mut caps: HIDP_CAPS = std::mem::zeroed();
+                if HidP_GetCaps(pp, &mut caps) != HIDP_STATUS_SUCCESS {
+                    return None;
+                }
+                let (count, report_len) = if report_type == HidP_Feature {
+                    (caps.NumberFeatureValueCaps, caps.FeatureReportByteLength)
+                } else {
+                    (caps.NumberInputValueCaps, caps.InputReportByteLength)
+                };
+                if count == 0 || report_len == 0 {
+                    return None;
+                }
+
+                let mut value_caps = vec![HIDP_VALUE_CAPS::default(); count as usize];
+                let mut len = count;
+                if HidP_GetValueCaps(report_type, value_caps.as_mut_ptr(), &mut len, pp)
+                    != HIDP_STATUS_SUCCESS
+                {
+                    return None;
+                }
+
+                for v in value_caps.iter().take(len as usize) {
+                    let (usage_min, usage_max) = if v.IsRange {
+                        let r = &v.Anonymous.Range;
+                        (r.UsageMin, r.UsageMax)
+                    } else {
+                        let u = v.Anonymous.NotRange.Usage;
+                        (u, u)
+                    };
+                    for usage in usage_min..=usage_max {
+                        if !is_battery_usage(v.UsagePage, usage) {
+                            continue;
+                        }
+                        let mut buf = vec![0u8; report_len as usize];
+                        buf[0] = v.ReportID;
+                        let got = if report_type == HidP_Feature {
+                            HidD_GetFeature(self.handle, buf.as_mut_ptr() as *mut c_void, report_len as u32)
+                        } else {
+                            HidD_GetInputReport(self.handle, buf.as_mut_ptr() as *mut c_void, report_len as u32)
+                        };
+                        if !got {
+                            continue;
+                        }
+                        let mut raw: u32 = 0;
+                        if HidP_GetUsageValue(
+                            report_type,
+                            v.UsagePage,
+                            v.LinkCollection,
+                            usage,
+                            &mut raw,
+                            pp,
+                            buf.as_ptr(),
+                            report_len as u32,
+                        ) != HIDP_STATUS_SUCCESS
+                        {
+                            continue;
+                        }
+                        let value = raw as i32;
+                        let pct = if apple_quirk && value <= 100 {
+                            value
+                        } else if v.LogicalMax > v.LogicalMin {
+                            (value - v.LogicalMin) * 100 / (v.LogicalMax - v.LogicalMin)
+                        } else if value <= 100 {
+                            value
+                        } else {
+                            continue;
+                        };
+                        return Some(pct.clamp(0, 100) as u8);
+                    }
+                }
+                None
+            })();
+            HidD_FreePreparsedData(pp);
+            result
+        }
+    }
+}
+
+/// 用 HID 标准电量字段读一次百分比（通用兜底，不认厂商协议）。
+///
+/// 先试特征报表（零权限句柄即可，绝大多数设备走这条），
+/// 再试用读句柄读输入报表（部分设备只在输入报表里推电量）。
+pub fn standard_battery(coll: &HidCollection) -> Option<u8> {
+    let apple_quirk = coll.vid == 0x05AC;
+    if let Some(dev) = HidDev::open_feature_only(coll) {
+        if let Some(pct) = dev.read_standard_battery(HidP_Feature, apple_quirk) {
+            return Some(pct);
+        }
+    }
+    if let Some(dev) = HidDev::open(coll) {
+        if let Some(pct) = dev.read_standard_battery(HidP_Input, apple_quirk) {
+            return Some(pct);
+        }
+    }
+    None
 }
