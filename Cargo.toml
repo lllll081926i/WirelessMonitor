@@ -1,6 +1,6 @@
 [package]
 name = "wireless-monitor"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
 description = "任务栏右下角显示无线键盘/鼠标电量"
