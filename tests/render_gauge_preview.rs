@@ -76,8 +76,8 @@ const BADGE_BOLT_ASPECT: f32 = 0.80;
 
 /// 亮度归一化的前景色（浅色主题下的近黑）。
 const INK: [u8; 3] = [0x1a, 0x1a, 0x1a];
-/// 充电强调色（浅色主题下的蓝）。
-const CHARGE: [u8; 3] = [0x00, 0x78, 0xd4];
+/// 充电强调色（浅色主题下的绿）。
+const CHARGE: [u8; 3] = [0x0f, 0x9d, 0x58];
 /// 底环透明度（与 widget::gauge_track_alpha 的浅色分支一致）。
 const TRACK_A: f32 = 44.0 / 255.0;
 
@@ -258,15 +258,17 @@ fn draw_gauge(
             let m = raster(&s.shapes, s.width, s.viewbox, side);
             cv.draw_mask(&m, side, ox, oy, track, zoom);
         }
-        // 进度弧：0% 不画
+        // 进度弧：0% 不画；**不留缺口**（与 gauge::build_ring 一致）
         if percent > 0 {
-            if let Some(s) = ring(GAUGE_STROKE, GAUGE_R, frac, charging) {
+            if let Some(s) = ring(GAUGE_STROKE, GAUGE_R, frac, false) {
                 let m = raster(&s.shapes, s.width, s.viewbox, side);
                 cv.draw_mask(&m, side, ox, oy, accent, zoom);
             }
         }
     } else {
         let half = GAUGE_VIEWBOX * 0.5;
+        // 充电时全亮（与 gauge::build_dial 一致）
+        let dfrac = if charging { 1.0 } else { frac };
         if let Some(d) = dial(
             DIAL_SEGMENTS,
             DIAL_FIRST_DEG,
@@ -274,7 +276,7 @@ fn draw_gauge(
             DIAL_INNER_R,
             DIAL_OUTER_R,
             half,
-            frac,
+            dfrac,
         ) {
             let off = raster(&d.segments[d.active..], DIAL_STROKE, GAUGE_VIEWBOX, side);
             cv.draw_mask(&off, side, ox, oy, track, zoom);
@@ -283,7 +285,7 @@ fn draw_gauge(
         }
     }
 
-    // 中心设备图标
+    // 中心设备图标：始终用前景色，不跟着环变色（与 widget::draw_gauge 一致）
     let glyph_dp = gauge_glyph_dp(form);
     let g = glyph_mask(form, glyph_dp);
     let inset = (side - glyph_dp) / 2;
@@ -292,7 +294,7 @@ fn draw_gauge(
         glyph_dp,
         ox + inset * zoom,
         oy + inset * zoom,
-        accent,
+        INK,
         zoom,
     );
 

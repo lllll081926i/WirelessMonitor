@@ -328,28 +328,17 @@ fn accent_low(st: &State) -> Rgb {
     }
 }
 
+/// 充电中的强调色（绿）。
+///
+/// 圆环 / 点阵样式下充电时环变绿，这是**主要的充电指示**；
+/// 右下角的闪电角标只是补充，小尺寸下不一定看得清。
 fn accent_charge(st: &State) -> Rgb {
     if st.light {
-        Rgb(0x00, 0x78, 0xd4)
+        // 白底上需要深一点的绿才能保证对比度
+        Rgb(0x0f, 0x9d, 0x58)
     } else {
-        Rgb(0x60, 0xcd, 0xff)
-    }
-}
-
-/// 取该形状在字体里实际存在的字形。
-///
-/// 入耳式（`F27C`）等码位只有 Windows 11 的 Segoe Fluent Icons 才有，
-/// 旧系统上会渲染成空掩膜，这里逐个候选退回到头戴 / 通用图标。
-/// 环形电量表（圆环 / 点阵刻度）的强调色。
-///
-/// 沿用文字条的数字颜色语义：低电量警示、充电提示、正常前景。
-fn accent_gauge(st: &State, it: &Item) -> Rgb {
-    if it.low {
-        accent_low(st)
-    } else if it.charging {
-        accent_charge(st)
-    } else {
-        foreground(st)
+        // 深底上用亮绿
+        Rgb(0x34, 0xd3, 0x99)
     }
 }
 
@@ -362,6 +351,25 @@ fn gauge_track_alpha(st: &State) -> i32 {
     }
 }
 
+/// 环形电量表（圆环 / 点阵刻度）的强调色。
+///
+/// 优先级：**充电 > 低电量 > 正常**。
+/// 充电必须优先 —— 正在充电时电量低是暂时的，用红色警示会误导用户；
+/// 而“在充电”这个状态本身更需要一眼看出来。
+fn accent_gauge(st: &State, it: &Item) -> Rgb {
+    if it.charging {
+        accent_charge(st)
+    } else if it.low {
+        accent_low(st)
+    } else {
+        foreground(st)
+    }
+}
+
+/// 取该形状在字体里实际存在的字形。
+///
+/// 入耳式（`F27C`）等码位只有 Windows 11 的 Segoe Fluent Icons 才有，
+/// 旧系统上会渲染成空掩膜，这里逐个候选退回到头戴 / 通用图标。
 fn icon_index(st: &State, form: Form) -> usize {
     for ch in form.glyphs() {
         let idx = cache_get(&ch.to_string(), &st.font_icon);
@@ -605,7 +613,7 @@ impl GaugeCache {
         // 缓存未命中：交给 gauge 模块光栅化（它只产出灰度掩膜，不管颜色）
         let masks = match style {
             GaugeStyle::Ring => gauge::build_ring(side, percent, charging),
-            GaugeStyle::Dial => gauge::build_dial(side, percent),
+            GaugeStyle::Dial => gauge::build_dial(side, percent, charging),
             GaugeStyle::Text => GaugeMasks::default(),
         };
         if self.entries.len() >= GAUGE_CACHE_MAX {
@@ -864,11 +872,16 @@ fn draw_gauge(cv: &mut Canvas, st: &State, p: &Piece, x: i32, y: i32) {
     // 中心设备图标：保证任务栏上仍然能一眼分辨是哪类设备
     let glyph = px(gauge::gauge_glyph_dp(p.form), st.dpi);
     let gm = icon_mask(p.form, glyph);
+    // 中心设备图标：始终用主题前景色，**不跟着环变色**。
+    //
+    // 环/刻度才是电量与充电状态的载体；图标是「这是哪类设备」的身份标识，
+    // 把身份标识也染绿会让整个图元失去层次，也会与“设备本身是绿的”混淆。
+    // 低电量的红色警示只作用在环上，同样不染图标。
     cv.draw(
         &gm,
         x + (side - glyph) / 2,
         y + (side - glyph) / 2,
-        p.color,
+        foreground(st),
         p.alpha,
     );
 

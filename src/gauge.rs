@@ -108,7 +108,7 @@ fn make(alpha: Vec<u8>, side: i32) -> Mask {
 }
 
 /// 生成圆环样式的两副掩膜。
-pub fn build_ring(side: i32, percent: u8, charging: bool) -> GaugeMasks {
+pub fn build_ring(side: i32, percent: u8, _charging: bool) -> GaugeMasks {
     let mut out = GaugeMasks::default();
     if side <= 0 {
         return out;
@@ -122,8 +122,11 @@ pub fn build_ring(side: i32, percent: u8, charging: bool) -> GaugeMasks {
             side,
         ));
     }
-    // 进度弧：充电时留缺口，满电也能区分「已满」与「充电中」
-    if let Some(s) = icons::ring(GAUGE_STROKE, GAUGE_R, frac, charging) {
+    // 进度弧：**不留缺口**。
+    //
+    // 充电与否已经用绿色 + 角标闪电表达，再留缺口只是重复信号；
+    // 而低电量时缺口会占掉本就很短的弧，看上去像“环断了”。
+    if let Some(s) = icons::ring(GAUGE_STROKE, GAUGE_R, frac, false) {
         out.active = Some(make(
             raster(&s.shapes, s.width, s.viewbox, side),
             side,
@@ -133,12 +136,20 @@ pub fn build_ring(side: i32, percent: u8, charging: bool) -> GaugeMasks {
 }
 
 /// 生成点阵样式的两副掩膜（未亮刻度 + 已亮刻度）。
-pub fn build_dial(side: i32, percent: u8) -> GaugeMasks {
+///
+/// `charging` 为真时**全部刻度都算已亮** —— 点阵只有 12 格，
+/// 低电量时只亮 1 格就无法用颜色传达“在充电”，
+/// 所以充电时让整圈都变绿，“在充电”一眼可见。
+pub fn build_dial(side: i32, percent: u8, charging: bool) -> GaugeMasks {
     let mut out = GaugeMasks::default();
     if side <= 0 {
         return out;
     }
-    let frac = percent.min(100) as f32 / 100.0;
+    let frac = if charging {
+        1.0
+    } else {
+        percent.min(100) as f32 / 100.0
+    };
     let half = icons::GAUGE_VIEWBOX * 0.5;
     let Some(d) = icons::dial(
         DIAL_SEGMENTS,
@@ -215,10 +226,48 @@ mod tests {
     fn dial_active_count_matches_percent() {
         // 12 段，50% 应亮 6 段：用掩膜像素量粗略反映，
         // 精确段数由 icons::dial 的单测保证，这里只查两层都存在且不同。
-        let half = build_dial(24, 50);
-        let zero = build_dial(24, 0);
+        let half = build_dial(24, 50, false);
+        let zero = build_dial(24, 0, false);
         assert!(half.track.is_some() && half.active.is_some());
         assert!(zero.active.unwrap().alpha.iter().all(|v| *v == 0));
+    }
+
+    /// 充电时点阵应当全亮：低电量时只亮 1 格无法用颜色传达「在充电」。
+    #[test]
+    fn dial_fully_lit_while_charging() {
+        let low_charging = build_dial(24, 12, true);
+        let track = low_charging.track.unwrap();
+        let active = low_charging.active.unwrap();
+        // 全部刻度都进了 active 层
+        assert!(
+            track.alpha.iter().all(|v| *v == 0),
+            "充电时不应残留未亮刻度"
+        );
+        let lit = active.alpha.iter().filter(|v| **v > 0).count();
+        assert!(lit > 0, "充电时必须有已亮刻度");
+
+        // 未充电 12% 只亮 1 格，两者应明显不同
+        let idle_lit = build_dial(24, 12, false)
+            .active
+            .unwrap()
+            .alpha
+            .iter()
+            .filter(|v| **v > 0)
+            .count();
+        assert!(
+            lit > idle_lit * 3,
+            "充电点亮像素应远多于未充电：{lit} vs {idle_lit}"
+        );
+    }
+
+    /// 圆环充电时不留缺口：缺口会占掉本就很短的弧。
+    #[test]
+    fn ring_charging_arc_is_nearly_full() {
+        let full = build_ring(24, 100, true);
+        let arc = full.active.unwrap();
+        // 接近整圈的像素量明显多于半个环
+        let pixels = arc.alpha.iter().filter(|v| **v > 0).count();
+        assert!(pixels > 120, "满电弧应当接近整圈，实际 {pixels} 像素");
     }
 
     #[test]
@@ -235,7 +284,7 @@ mod tests {
     fn zero_side_yields_empty() {
         let m = build_ring(0, 50, false);
         assert!(m.track.is_none() && m.active.is_none());
-        let d = build_dial(0, 50);
+        let d = build_dial(0, 50, false);
         assert!(d.track.is_none() && d.active.is_none());
     }
 
