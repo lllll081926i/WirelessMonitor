@@ -15,14 +15,36 @@
 
 ## 现在支持的设备
 
+两类：**单型号插件**（设备有特有逻辑）与**家族插件**（ODM 公模，一份代码覆盖多个品牌）。
+
+### 单型号插件（已真机验证）
+
 | 设备 | 识别特征 | 电量来源 | 充电来源 | 状态 |
 |---|---|---|---|---|
 | 达尔优 A950 鼠标 | `260D:1074` / `260D:1084` | `0xFF02` feature 下行 + `0xFF01` input 上行，命令 `0x04` | 应答 `body[6]` | 真机验证 |
 | VGN S99 键盘（weisheng 家族） | `320F:5088`（2.4G）/ `320F:5055`（有线） | `0xFF1C:146` 输出报表，report id 4，命令 `26` | 按连接方式推断（该家族无充电位） | 真机验证 |
 | GameSir 超新星手柄 | `3537:103E`，`0xFFA0:1` | report id `0x07` → `0x06`，命令 `0x0A/0x01` | 固件值 `255` = 充电中 | 真机验证 |
-| 蓝牙设备（通用） | `BTHENUM\` / `BTHLE\` 设备节点 | Windows 设备属性里的电量（BLE Battery Service `0x180F` / 经典蓝牙 HFP） | 属性里没有充电位 | 系统读到即显示 |
-| 标准 HID 电量（通用） | 未被上面插件认领的 HID 集合 | `0x06:0x20` / `0x85:0x65` / `0x85:0x66`，按 `LogicalMin..Max` 归一化 | 无 | 协议规范 |
-| Xbox 手柄（通用） | XInput 槽位 0–3，插在手柄上的耳机单独一路 | `XInputGetBatteryInformation`，四档映射 5/25/60/100% | 无 | XInput 粗档 |
+
+### 家族插件（ODM 公模，协议已内置待真机复测）
+
+协议一致，差异只在 `VID:PID`。加型号只需往 [`src/families.rs`](src/families.rs)
+的表里加一行，不写代码。
+
+| 家族 | 协议 | 覆盖型号 |
+|---|---|---|
+| **Compx 17 字节** | `0xFF02` Feature + `0xFF01` Input，`0x55` 校验 | Scyrox、VXE、Pulsar、AJAZZ、红龙等 |
+| **Sinowealth 65 字节** | 65B Feature，响应签名 `02 00 83` | Glorious、WLmouse、G-Wolves、LAMZU、雷神 |
+| **Nordic 64 字节** | 64B Output，`0xA1` 校验 | CHAOS、仁魔、达摩鲨、唯硕 |
+
+完整型号表与验证状态见 [docs/已支持设备清单.md](docs/已支持设备清单.md)。
+
+### 通用兜底
+
+| 设备 | 识别特征 | 电量来源 | 状态 |
+|---|---|---|---|
+| 蓝牙设备（通用） | `BTHENUM\` / `BTHLE\` 设备节点 | Windows 设备属性里的电量（BLE Battery Service `0x180F` / 经典蓝牙 HFP） | 系统读到即显示 |
+| 标准 HID 电量（通用） | 未被上面插件认领的 HID 集合 | `0x06:0x20` / `0x85:0x65` / `0x85:0x66`，按 `LogicalMin..Max` 归一化 | 协议规范 |
+| Xbox 手柄（通用） | XInput 槽位 0–3，插在手柄上的耳机单独一路 | `XInputGetBatteryInformation`，四档映射 5/25/60/100% | XInput 粗档 |
 
 后两行是**通用兜底**，不针对具体型号：只要设备按标准方式上报电量就能显示，
 不需要为它写驱动。蓝牙那层读的是 Windows 自己已经从 GATT / HFP 拿到的值
@@ -279,6 +301,8 @@ src/
   probe.rs           通用 HID 交互运行器（TxKind + 三态分流）
   proto.rs           纯协议层：帧构造与应答解析，不含 Win32 调用
   plugin.rs          插件契约（BatteryPlugin trait）
+  families.rs        家族型号表：ODM 平台 → 若干个 VID:PID
+  family_plugin.rs   表驱动的家族插件（一份代码服务多个品牌）
   plugins/
     dareu_a950.rs    达尔优 A950 鼠标
     vgn_s99.rs       VGN S99 键盘

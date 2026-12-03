@@ -18,8 +18,19 @@ pub use gamesir_nova::GameSirNova;
 pub use vgn_s99::VgnS99;
 
 /// 全部插件的工厂表（编译期注册）。
+///
+/// 顺序有意义：单型号插件排在前面，它们有更精确的认领条件；
+/// 家族插件在后，用 `VID:PID` 表兜底。
 pub fn all() -> Vec<Box<dyn BatteryPlugin>> {
-    vec![Box::new(DareuA950), Box::new(VgnS99), Box::new(GameSirNova)]
+    let mut v: Vec<Box<dyn BatteryPlugin>> = vec![
+        // 单型号插件（设备有特有逻辑）
+        Box::new(DareuA950),
+        Box::new(VgnS99),
+        Box::new(GameSirNova),
+    ];
+    // 家族插件（表驱动，一份代码覆盖多个 ODM 平台）
+    v.extend(crate::family_plugin::FamilyPlugin::all());
+    v
 }
 
 /// 全系统「刷新间隔」，单位分钟。0 表示只在此刻刷新一次（不轮询）。

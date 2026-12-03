@@ -15,6 +15,8 @@ mod bt;
 mod canvas;
 mod devices;
 mod fallback;
+mod families;
+mod family_plugin;
 mod gauge;
 mod hid;
 mod hid_battery;

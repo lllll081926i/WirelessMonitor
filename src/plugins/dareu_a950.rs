@@ -20,7 +20,7 @@
 use crate::hid::HidCollection;
 use crate::plugin::{BatteryPlugin, Kind, Link, Probe, Reading};
 use crate::probe::{self, Exchange, Outcome, Response};
-use crate::proto::{compx17, Reply};
+use crate::proto::{compx17, CompxBattery, Reply};
 
 const VID: u16 = 0x260D;
 const PID_24G: u16 = 0x1074;
@@ -79,7 +79,8 @@ impl DareuA950 {
 /// 这样上层能把「读到了设备但不知道电量」和「读到实时电量」分开。
 fn parse_body(cmd: u8, body: &[u8]) -> Reply {
     match cmd {
-        compx17::CMD_BATTERY => compx17::parse_battery(body),
+        // 达尔优 A950 实测 `body[5]` 直接是百分比（80 = 0x50，100 = 0x64）
+        compx17::CMD_BATTERY => compx17::parse_battery(body, CompxBattery::Percent),
         compx17::CMD_CONNECT => match compx17::parse_online(body) {
             Some(online) => Reply::Data(Reading::default().online(Some(online))),
             None => Reply::Foreign,
