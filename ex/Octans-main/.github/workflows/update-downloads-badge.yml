@@ -1,0 +1,136 @@
+name: Update Combined Downloads Badge
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  update-badge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch GitHub + AtomGit total downloads and push badges branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import shutil
+          import subprocess
+          import urllib.request
+
+          gh_token = os.environ["GH_TOKEN"]
+          repo = os.environ["REPO"]
+
+          def fetch_json(url, headers=None):
+              hdrs = {"User-Agent": "Octans-Downloads-Badge"}
+              if headers:
+                  hdrs.update(headers)
+              req = urllib.request.Request(url, headers=hdrs)
+              with urllib.request.urlopen(req, timeout=25) as resp:
+                  return json.loads(resp.read().decode("utf-8", "replace"))
+
+          # 1. Sum all GitHub release asset download_count across all pages
+          gh_total = 0
+          page = 1
+          while True:
+              rels = fetch_json(
+                  f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}",
+                  headers={
+                      "Authorization": f"Bearer {gh_token}",
+                      "Accept": "application/vnd.github+json",
+                  },
+              )
+              if not rels:
+                  break
+              for rel in rels:
+                  for asset in rel.get("assets", []):
+                      gh_total += int(asset.get("download_count", 0))
+              if len(rels) < 100:
+                  break
+              page += 1
+
+          # 2. Fetch AtomGit total download count (all-time repo downloads incl. releases)
+          ag_data = None
+          last_err = None
+          for ag_url in [
+              "https://api.atomgit.com/api/v5/repos/gcw_dkdsv0bD/Octans/download_statistics",
+              "https://atomgit.com/api/v5/repos/gcw_dkdsv0bD/Octans/download_statistics",
+          ]:
+              try:
+                  ag_data = fetch_json(ag_url)
+                  break
+              except Exception as e:
+                  last_err = e
+          if not isinstance(ag_data, dict):
+              raise RuntimeError(f"Failed to fetch AtomGit download_statistics: {last_err}")
+
+          ag_total = max(
+              int(ag_data.get("download_statistics_history_total", 0)),
+              int(ag_data.get("download_statistics_total", 0)),
+          )
+
+          total = gh_total + ag_total
+          msg = f"{total / 1000:.1f}k" if total >= 10000 else f"{total:,}"
+          print(f"[stats] github={gh_total} atomgit={ag_total} total={total} display={msg}")
+
+          logo_svg = (
+              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="#ffffff">'
+              '<path d="M8 1a.75.75 0 0 1 .75.75v6.69l2.22-2.22a.75.75 0 1 1 1.06 1.06l-3.5 3.5a.75.75 0 0 1-1.06 0l-3.5-3.5a.75.75 0 1 1 1.06-1.06l2.22 2.22V1.75A.75.75 0 0 1 8 1ZM2.75 13a.75.75 0 0 0 0 1.5h10.5a.75.75 0 0 0 0-1.5H2.75Z"/>'
+              '</svg>'
+          )
+
+          badge_dir = "/tmp/badges"
+          if os.path.exists(badge_dir):
+              shutil.rmtree(badge_dir)
+          os.makedirs(badge_dir, exist_ok=True)
+
+          def write_json(name, obj):
+              with open(os.path.join(badge_dir, name), "w", encoding="utf-8") as f:
+                  json.dump(obj, f, ensure_ascii=False, indent=2)
+
+          write_json("downloads-zh.json", {
+              "schemaVersion": 1,
+              "label": "downloads",
+              "message": msg,
+              "color": "10B981",
+              "logoSvg": logo_svg,
+              "cacheSeconds": 3600,
+          })
+          write_json("downloads-en.json", {
+              "schemaVersion": 1,
+              "label": "downloads",
+              "message": msg,
+              "color": "10B981",
+              "logoSvg": logo_svg,
+              "cacheSeconds": 3600,
+          })
+          write_json("stats.json", {
+              "total": total,
+              "github": gh_total,
+              "atomgit": ag_total,
+              "updated_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          })
+
+          def git(*args):
+              subprocess.run(["git", "-C", badge_dir, *args], check=True)
+
+          git("init", "-b", "badges")
+          git("config", "user.name", "github-actions[bot]")
+          git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
+          git("add", "downloads-zh.json", "downloads-en.json", "stats.json")
+          git("commit", "-m", f"chore(badge): update total downloads ({msg})")
+          remote_url = f"https://x-access-token:{gh_token}@github.com/{repo}.git"
+          subprocess.run(
+              ["git", "-C", badge_dir, "push", "--force", remote_url, "HEAD:refs/heads/badges"],
+              check=True,
+          )
+          PY

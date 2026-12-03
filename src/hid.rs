@@ -15,8 +15,9 @@ use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
-    HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature, HidP_GetCaps,
-    HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS,
+    HidD_GetInputReport, HidD_GetPreparsedData, HidD_GetProductString, HidD_SetFeature,
+    HidP_GetCaps, HidP_GetUsageValue, HidP_GetValueCaps, HIDD_ATTRIBUTES, HIDP_CAPS,
+    HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidP_Feature, HidP_Input, HIDP_REPORT_TYPE,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
@@ -64,12 +65,15 @@ impl HidCollection {
 /// 比 SetupAPI 的 `SetupDiGetClassDevsW` 轻很多 —— 后者会把整个设备树
 /// 拉进来（实测会连 setupapi + 一堆 DEVPKEY 缓存一起常驻 4MB 以上）。
 pub fn enumerate() -> Vec<HidCollection> {
+    interface_paths().map_or_else(Vec::new, |paths| enumerate_paths(&paths))
+}
+
+pub fn interface_paths() -> Option<Vec<u16>> {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
         CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
     };
 
-    let mut out = Vec::new();
     unsafe {
         let mut guid = std::mem::zeroed();
         HidD_GetHidGuid(&mut guid);
@@ -83,7 +87,7 @@ pub fn enumerate() -> Vec<HidCollection> {
         ) != 0
             || size == 0
         {
-            return out;
+            return None;
         }
 
         let mut buf = vec![0u16; size as usize];
@@ -95,28 +99,18 @@ pub fn enumerate() -> Vec<HidCollection> {
             CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
         ) != 0
         {
-            return out;
+            return None;
         }
-
-        // 缓冲区是一串以 0 分隔、双 0 结尾的接口路径
-        let mut start = 0usize;
-        while start < buf.len() {
-            let mut end = start;
-            while end < buf.len() && buf[end] != 0 {
-                end += 1;
-            }
-            if end == start {
-                break;
-            }
-            let mut path: Vec<u16> = buf[start..end].to_vec();
-            path.push(0);
-            if let Some(coll) = open_details(&path) {
-                out.push(coll);
-            }
-            start = end + 1;
-        }
+        Some(buf)
     }
-    out
+}
+
+pub fn enumerate_paths(paths: &[u16]) -> Vec<HidCollection> {
+    paths
+        .split_inclusive(|&unit| unit == 0)
+        .take_while(|path| path.len() > 1 && path.last() == Some(&0))
+        .filter_map(|path| unsafe { open_details(path) })
+        .collect()
 }
 
 /// 零权限打开一个接口，读属性与 HID 能力后立即关闭。
@@ -287,10 +281,22 @@ fn parse_iface(raw: &[u8], len: u32) -> i32 {
 }
 
 /// 一个已打开的 HID 设备。
+///
+/// # 为什么自带事件对象与缓冲
+///
+/// 每天要读几百帧：每帧都 `CreateEvent` → `Wait` → `CloseHandle` 会白白
+/// 产生三次内核对象操作（句柄表抖动），而 `vec![0u8; N]` 也会每次都走分配器。
+/// 两者叠加在内核调用密集的轮询路径上，是纯开销。
+///
+/// 现在事件对象在打开时建一次、关闭时销毁；读写缓冲复用同一块内存。
 pub struct HidDev {
     handle: HANDLE,
     coll: HidCollection,
     overlapped: bool,
+    /// 重叠 I/O 用的手动重置事件。`overlapped` 为真时必然非空。
+    event: HANDLE,
+    /// 读写复用缓冲（长度 = `max(in_len, out_len, feat_len)`）。
+    buf: Vec<u8>,
 }
 
 impl HidDev {
@@ -310,10 +316,17 @@ impl HidDev {
         if handle == INVALID_HANDLE_VALUE {
             return None;
         }
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            unsafe { CloseHandle(handle) };
+            return None;
+        }
         Some(HidDev {
             handle,
             coll: coll.clone(),
             overlapped: true,
+            event,
+            buf: Vec::new(),
         })
     }
 
@@ -337,6 +350,8 @@ impl HidDev {
             handle,
             coll: coll.clone(),
             overlapped: false,
+            event: std::ptr::null_mut(),
+            buf: Vec::new(),
         })
     }
 
@@ -344,76 +359,90 @@ impl HidDev {
         &self.coll
     }
 
+    /// 懒分配并按需扩容的复用缓冲。
+    ///
+    /// 一次查询里读、写、Feature 长短不一，统一共用一块；
+    /// 上次已够长就不再分配。
+    fn scratch(&mut self, need: usize) -> &mut [u8] {
+        if self.buf.len() < need {
+            self.buf.resize(need, 0);
+        } else {
+            // 复用前必须清零：上一次读回的数据会污染本次解析
+            self.buf[..need].fill(0);
+        }
+        &mut self.buf[..need]
+    }
+
     /// 写一帧输出报表（缓冲补齐到 `OutputReportByteLength`）。
-    pub fn write(&self, data: &[u8], timeout_ms: u32) -> bool {
+    pub fn write(&mut self, data: &[u8], timeout_ms: u32) -> bool {
         if !self.overlapped || self.coll.out_len == 0 || data.is_empty() {
             return false;
         }
-        let mut buf = vec![0u8; self.coll.out_len as usize];
-        let n = buf.len().min(data.len());
+        let need = self.coll.out_len as usize;
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = self.event;
+        let handle = self.handle;
+        let event = self.event;
+        let buf = self.scratch(need);
+        let n = need.min(data.len());
         buf[..n].copy_from_slice(&data[..n]);
         unsafe {
-            let ev = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
-            let mut ov: OVERLAPPED = std::mem::zeroed();
-            ov.hEvent = ev;
             let mut written = 0u32;
-            let mut ok = false;
             let rc = WriteFile(
-                self.handle,
+                handle,
                 buf.as_ptr(),
-                buf.len() as u32,
+                need as u32,
                 std::ptr::null_mut(),
                 &mut ov,
             );
-            if rc != 0 || GetLastError() == ERROR_IO_PENDING {
-                if WaitForSingleObject(ev, timeout_ms) == WAIT_OBJECT_0 {
-                    ok = GetOverlappedResult(self.handle, &ov, &mut written, 0) != 0;
-                } else {
-                    cancel_io(self.handle);
-                    ok = GetOverlappedResult(self.handle, &ov, &mut written, 1) != 0;
-                }
+            if rc == 0 && GetLastError() != ERROR_IO_PENDING {
+                return false;
             }
-            CloseHandle(ev);
-            ok
+            if WaitForSingleObject(event, timeout_ms) == WAIT_OBJECT_0 {
+                GetOverlappedResult(handle, &ov, &mut written, 0) != 0
+            } else {
+                cancel_io(handle);
+                GetOverlappedResult(handle, &ov, &mut written, 1) != 0
+            }
         }
     }
 
-    /// 阻塞读一帧输入报表。`timeout_ms == 0` 表示无限等待。
+    /// 阻塞读一帧输入报表。`timeout_ms == 0` 表示不等待。
     ///
     /// 返回值去掉开头的 0 字节（hidapi 语义），与原 C++ 的 `HidDev::Read` 一致。
-    pub fn read(&self, timeout_ms: u32) -> Option<Vec<u8>> {
+    pub fn read(&mut self, timeout_ms: u32) -> Option<Vec<u8>> {
         if !self.overlapped || self.coll.in_len == 0 {
             return None;
         }
-        let mut tmp = vec![0u8; self.coll.in_len as usize];
+        let need = self.coll.in_len as usize;
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = self.event;
+        let handle = self.handle;
+        let event = self.event;
+        let buf = self.scratch(need);
         unsafe {
-            let ev = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
-            let mut ov: OVERLAPPED = std::mem::zeroed();
-            ov.hEvent = ev;
             let mut got = 0u32;
-            let mut ok = false;
             let rc = ReadFile(
-                self.handle,
-                tmp.as_mut_ptr(),
-                tmp.len() as u32,
+                handle,
+                buf.as_mut_ptr(),
+                need as u32,
                 std::ptr::null_mut(),
                 &mut ov,
             );
-            if rc != 0 || GetLastError() == ERROR_IO_PENDING {
-                if timeout_ms > 0 && WaitForSingleObject(ev, timeout_ms) == WAIT_OBJECT_0 {
-                    ok = GetOverlappedResult(self.handle, &ov, &mut got, 0) != 0;
-                } else {
-                    cancel_io(self.handle);
-                    ok = GetOverlappedResult(self.handle, &ov, &mut got, 1) != 0;
-                }
+            if rc == 0 && GetLastError() != ERROR_IO_PENDING {
+                return None;
             }
-            CloseHandle(ev);
+            let ok = if timeout_ms > 0 && WaitForSingleObject(event, timeout_ms) == WAIT_OBJECT_0 {
+                GetOverlappedResult(handle, &ov, &mut got, 0) != 0
+            } else {
+                cancel_io(handle);
+                GetOverlappedResult(handle, &ov, &mut got, 1) != 0
+            };
             if !ok || got == 0 {
                 return None;
             }
-            let skip = if tmp[0] == 0 { 1 } else { 0 };
-            tmp.truncate(got as usize);
-            Some(tmp.split_off(skip))
+            let skip = if buf[0] == 0 { 1 } else { 0 };
+            Some(buf[skip..got as usize].to_vec())
         }
     }
 
@@ -425,29 +454,31 @@ impl HidDev {
     }
 
     /// 下发特征报表（缓冲补齐到 `FeatureReportByteLength`）。
-    pub fn set_feature(&self, data: &[u8]) -> bool {
+    pub fn set_feature(&mut self, data: &[u8]) -> bool {
         if self.coll.feat_len == 0 {
             return false;
         }
-        let mut buf = vec![0u8; self.coll.feat_len as usize];
-        let n = buf.len().min(data.len());
+        let need = self.coll.feat_len as usize;
+        let handle = self.handle;
+        let buf = self.scratch(need);
+        let n = need.min(data.len());
         buf[..n].copy_from_slice(&data[..n]);
-        unsafe { HidD_SetFeature(self.handle, buf.as_ptr() as *const c_void, buf.len() as u32) }
+        unsafe { HidD_SetFeature(handle, buf.as_ptr() as *const c_void, need as u32) }
     }
 
     /// 读特征报表（`report_id` 写入缓冲首字节，语义与 hidapi 一致）。
-    pub fn get_feature(&self, report_id: u8, length: u16) -> Option<Vec<u8>> {
+    pub fn get_feature(&mut self, report_id: u8, length: u16) -> Option<Vec<u8>> {
         let len = if length == 0 { self.coll.feat_len } else { length };
         if len == 0 {
             return None;
         }
-        let mut buf = vec![0u8; len as usize];
+        let need = len as usize;
+        let handle = self.handle;
+        let buf = self.scratch(need);
         buf[0] = report_id;
-        let ok = unsafe {
-            HidD_GetFeature(self.handle, buf.as_mut_ptr() as *mut c_void, buf.len() as u32)
-        };
+        let ok = unsafe { HidD_GetFeature(handle, buf.as_mut_ptr() as *mut c_void, need as u32) };
         if ok {
-            Some(buf)
+            Some(buf.to_vec())
         } else {
             None
         }
@@ -458,6 +489,9 @@ impl Drop for HidDev {
     fn drop(&mut self) {
         unsafe {
             CloseHandle(self.handle);
+            if !self.event.is_null() {
+                CloseHandle(self.event);
+            }
         }
     }
 }
@@ -500,4 +534,129 @@ pub fn product_string(coll: &HidCollection) -> String {
 /// 十六进制路径摘要，用于稳定标识。
 pub fn hex4(v: u16) -> String {
     format!("{:04X}", v)
+}
+
+// ---------------------------------------------------------------------------
+// HID 标准电量字段（通用兜底）
+// ---------------------------------------------------------------------------
+
+/// HID 规范里表示「电量」的几个标准 usage：
+///
+/// * `0x06:0x20` —— Generic Device Controls / Battery Strength（占满电量的百分比）
+/// * `0x85:0x65` —— Battery System / Absolute State Of Charge
+/// * `0x85:0x66` —— Battery System / Remaining Capacity
+///
+/// 这三处是各操作系统（Windows 的 hidclass、Linux 的 hid-input）都认的标准位置，
+/// 不依赖任何厂商私有协议。
+fn is_battery_usage(page: u16, usage: u16) -> bool {
+    (page == 0x06 && usage == 0x20) || (page == 0x85 && usage == 0x65) || (page == 0x85 && usage == 0x66)
+}
+
+impl HidDev {
+    /// 在一种报表类型里找标准电量字段并读一次。
+    ///
+    /// 值按 `LogicalMin..LogicalMax` 归一化到 0..100：
+    /// 大多数设备声明 0..100，也见过声明 0..255 却直接给百分比的产品（苹果）。
+    fn read_standard_battery(&self, report_type: HIDP_REPORT_TYPE, apple_quirk: bool) -> Option<u8> {
+        unsafe {
+            let mut pp: windows_sys::Win32::Devices::HumanInterfaceDevice::PHIDP_PREPARSED_DATA = 0;
+            if !HidD_GetPreparsedData(self.handle, &mut pp) {
+                return None;
+            }
+            let result = (|| {
+                let mut caps: HIDP_CAPS = std::mem::zeroed();
+                if HidP_GetCaps(pp, &mut caps) != HIDP_STATUS_SUCCESS {
+                    return None;
+                }
+                let (count, report_len) = if report_type == HidP_Feature {
+                    (caps.NumberFeatureValueCaps, caps.FeatureReportByteLength)
+                } else {
+                    (caps.NumberInputValueCaps, caps.InputReportByteLength)
+                };
+                if count == 0 || report_len == 0 {
+                    return None;
+                }
+
+                let mut value_caps = vec![HIDP_VALUE_CAPS::default(); count as usize];
+                let mut len = count;
+                if HidP_GetValueCaps(report_type, value_caps.as_mut_ptr(), &mut len, pp)
+                    != HIDP_STATUS_SUCCESS
+                {
+                    return None;
+                }
+
+                for v in value_caps.iter().take(len as usize) {
+                    let (usage_min, usage_max) = if v.IsRange {
+                        let r = &v.Anonymous.Range;
+                        (r.UsageMin, r.UsageMax)
+                    } else {
+                        let u = v.Anonymous.NotRange.Usage;
+                        (u, u)
+                    };
+                    for usage in usage_min..=usage_max {
+                        if !is_battery_usage(v.UsagePage, usage) {
+                            continue;
+                        }
+                        let mut buf = vec![0u8; report_len as usize];
+                        buf[0] = v.ReportID;
+                        let got = if report_type == HidP_Feature {
+                            HidD_GetFeature(self.handle, buf.as_mut_ptr() as *mut c_void, report_len as u32)
+                        } else {
+                            HidD_GetInputReport(self.handle, buf.as_mut_ptr() as *mut c_void, report_len as u32)
+                        };
+                        if !got {
+                            continue;
+                        }
+                        let mut raw: u32 = 0;
+                        if HidP_GetUsageValue(
+                            report_type,
+                            v.UsagePage,
+                            v.LinkCollection,
+                            usage,
+                            &mut raw,
+                            pp,
+                            buf.as_ptr(),
+                            report_len as u32,
+                        ) != HIDP_STATUS_SUCCESS
+                        {
+                            continue;
+                        }
+                        let value = raw as i32;
+                        let pct = if apple_quirk && value <= 100 {
+                            value
+                        } else if v.LogicalMax > v.LogicalMin {
+                            (value - v.LogicalMin) * 100 / (v.LogicalMax - v.LogicalMin)
+                        } else if value <= 100 {
+                            value
+                        } else {
+                            continue;
+                        };
+                        return Some(pct.clamp(0, 100) as u8);
+                    }
+                }
+                None
+            })();
+            HidD_FreePreparsedData(pp);
+            result
+        }
+    }
+}
+
+/// 用 HID 标准电量字段读一次百分比（通用兜底，不认厂商协议）。
+///
+/// 先试特征报表（零权限句柄即可，绝大多数设备走这条），
+/// 再试用读句柄读输入报表（部分设备只在输入报表里推电量）。
+pub fn standard_battery(coll: &HidCollection) -> Option<u8> {
+    let apple_quirk = coll.vid == 0x05AC;
+    if let Some(dev) = HidDev::open_feature_only(coll) {
+        if let Some(pct) = dev.read_standard_battery(HidP_Feature, apple_quirk) {
+            return Some(pct);
+        }
+    }
+    if let Some(dev) = HidDev::open(coll) {
+        if let Some(pct) = dev.read_standard_battery(HidP_Input, apple_quirk) {
+            return Some(pct);
+        }
+    }
+    None
 }

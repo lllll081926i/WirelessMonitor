@@ -1,0 +1,866 @@
+{
+  "name": "GameSir C3 / Cyclone 3 private HID protocol",
+  "version": "1.0.0",
+  "source": {
+    "app": "GameSir Connect 1.17.5",
+    "installer_sha256": "8505c9022920a6f6572443995c0329b5c3e336d4a8ee64fe6e5c5c389d5cb26a",
+    "extracted_from": "resources/app.asar -> dist/electron/main.js",
+    "modules": [
+      "r(48) enums",
+      "r(202) codec",
+      "r(203) hid channel",
+      "r(334) C3Protocol",
+      "r(150) lightingFeature",
+      "r(201) device config"
+    ]
+  },
+  "device": {
+    "vendor_id": "0x3537",
+    "vendor_id_dec": 13623,
+    "match_rule": {
+      "primary": "usage_page == 0xFF7A",
+      "secondary": "usage == 0x0001",
+      "auxiliary": "vendor_id == 0x3537",
+      "do_not_use": [
+        "product_id whitelist",
+        "interface_number"
+      ]
+    },
+    "known_products": [
+      {
+        "model": "C3 / Cyclone 3",
+        "pid": "0x10ED",
+        "pid_dec": 4333,
+        "link": "usb-wired"
+      },
+      {
+        "model": "C3 / Cyclone 3",
+        "pid": "0x10EF",
+        "pid_dec": 4335,
+        "link": "2.4g-dongle"
+      },
+      {
+        "model": "N3S",
+        "pid": "0x10E8",
+        "pid_dec": 4328,
+        "link": "usb-wired"
+      },
+      {
+        "model": "N3S",
+        "pid": "0x10E9",
+        "pid_dec": 4329,
+        "link": "2.4g-dongle"
+      }
+    ],
+    "usage_page": "0xFF7A",
+    "usage_page_dec": 65402
+  },
+  "frame": {
+    "length": 64,
+    "report_id_prefix": "0x00",
+    "hid_write_total_length": 65,
+    "layout": [
+      {
+        "offset": 0,
+        "size": 1,
+        "name": "command",
+        "type": "u8"
+      },
+      {
+        "offset": 1,
+        "size": 1,
+        "name": "action",
+        "type": "u8"
+      },
+      {
+        "offset": 2,
+        "size": 1,
+        "name": "length",
+        "type": "u8",
+        "note": "payload_len + 4"
+      },
+      {
+        "offset": 3,
+        "size": "length-4",
+        "name": "payload",
+        "type": "u8[]"
+      },
+      {
+        "offset": "length-1",
+        "size": 1,
+        "name": "checksum",
+        "type": "u8",
+        "formula": "sum(frame[0 : length-1]) & 0xFF"
+      },
+      {
+        "offset": "length",
+        "size": "64-length",
+        "name": "padding",
+        "type": "u8[]",
+        "value": "0x00"
+      }
+    ],
+    "checksum": {
+      "type": "byte-sum",
+      "mask": "0xFF",
+      "range": "[0, length-1)"
+    }
+  },
+  "actions": {
+    "query": 0,
+    "notify": 0,
+    "write": 1,
+    "reset": 2,
+    "test": 3,
+    "start_recording": 3,
+    "stop_recording": 4,
+    "recording_completed": 5,
+    "select_profile_data_access": 2
+  },
+  "commands": {
+    "0x20": {
+      "name": "BaseInfo",
+      "dec": 32,
+      "purpose": "battery, mac, firmware version, build date",
+      "request_payload": [],
+      "response_payload_length": 31,
+      "fields": [
+        {
+          "offset": 0,
+          "size": 6,
+          "name": "mac",
+          "type": "u8[6]"
+        },
+        {
+          "offset": 6,
+          "size": 2,
+          "name": "hardware_version",
+          "type": "u16le"
+        },
+        {
+          "offset": 8,
+          "size": 2,
+          "name": "bluetooth_version",
+          "type": "u16le"
+        },
+        {
+          "offset": 10,
+          "size": 2,
+          "name": "firmware_version",
+          "type": "u16le",
+          "encoding": "bcd-nibble"
+        },
+        {
+          "offset": 12,
+          "size": 2,
+          "name": "date_year",
+          "type": "u16le"
+        },
+        {
+          "offset": 14,
+          "size": 1,
+          "name": "date_month",
+          "type": "u8"
+        },
+        {
+          "offset": 15,
+          "size": 1,
+          "name": "date_day",
+          "type": "u8"
+        },
+        {
+          "offset": 16,
+          "size": 2,
+          "name": "protocol_version",
+          "type": "u16le"
+        },
+        {
+          "offset": 18,
+          "size": 1,
+          "name": "battery",
+          "type": "u8",
+          "unit": "percent",
+          "range": [
+            0,
+            100
+          ],
+          "primary": true
+        },
+        {
+          "offset": 19,
+          "size": 1,
+          "name": "usb_connected",
+          "type": "u8",
+          "values": {
+            "0": "battery powered",
+            "1": "usb/charging dock present"
+          }
+        },
+        {
+          "offset": 20,
+          "size": 1,
+          "name": "device_id",
+          "type": "u8"
+        },
+        {
+          "offset": 21,
+          "size": 1,
+          "name": "jointly_flag",
+          "type": "u8"
+        },
+        {
+          "offset": 22,
+          "size": 1,
+          "name": "system_layout",
+          "type": "u8"
+        },
+        {
+          "offset": 23,
+          "size": 8,
+          "name": "uuid",
+          "type": "u8[8]"
+        }
+      ],
+      "frame_slices": {
+        "battery_at_frame_offset": 21,
+        "usb_connected_at_frame_offset": 22,
+        "note": "payload[18] + frame header 3 = frame[21]"
+      }
+    },
+    "0x21": {
+      "name": "Heartbeat",
+      "dec": 33,
+      "action": 0,
+      "payload": [],
+      "interval_ms": 1000,
+      "expects_response": false
+    },
+    "0x22": {
+      "name": "EnterUpgrade",
+      "dec": 34,
+      "action": 1,
+      "dangerous": true
+    },
+    "0x23": {
+      "name": "RawReport",
+      "dec": 35,
+      "fields": [
+        {
+          "offset": 0,
+          "size": 1,
+          "name": "enable",
+          "type": "u8"
+        }
+      ]
+    },
+    "0x24": {
+      "name": "ChargeSleep",
+      "dec": 36,
+      "fields": [
+        {
+          "offset": 0,
+          "size": 1,
+          "name": "sleep_time_min",
+          "type": "u8"
+        },
+        {
+          "offset": 1,
+          "size": 1,
+          "name": "charge_base_enable",
+          "type": "u8"
+        }
+      ]
+    },
+    "0x25": {
+      "name": "Calibration",
+      "dec": 37,
+      "dangerous": true,
+      "fields": [
+        {
+          "offset": 0,
+          "size": 1,
+          "name": "cal_type",
+          "type": "u8"
+        },
+        {
+          "offset": 1,
+          "size": 1,
+          "name": "cal_action",
+          "type": "u8"
+        }
+      ],
+      "response_fields": [
+        {
+          "offset": 0,
+          "size": 1,
+          "name": "cal_type"
+        },
+        {
+          "offset": 1,
+          "size": 1,
+          "name": "cal_state"
+        },
+        {
+          "offset": 2,
+          "size": 1,
+          "name": "result"
+        }
+      ]
+    },
+    "0x26": {
+      "name": "ReportRate",
+      "dec": 38,
+      "fields": [
+        {
+          "offset": 0,
+          "size": 2,
+          "name": "rate_hz",
+          "type": "u16le"
+        }
+      ]
+    },
+    "0x27": {
+      "name": "Light",
+      "dec": 39,
+      "actions": {
+        "0": "read",
+        "1": "write",
+        "2": "reset"
+      },
+      "fields": [
+        {
+          "offset": 0,
+          "size": 1,
+          "name": "type",
+          "type": "u8",
+          "values": {
+            "2": "color led"
+          }
+        },
+        {
+          "offset": 1,
+          "size": 1,
+          "name": "index",
+          "type": "u8",
+          "values": {
+            "0": "left",
+            "1": "right",
+            "255": "all"
+          }
+        },
+        {
+          "offset": 2,
+          "size": 1,
+          "name": "mode",
+          "type": "u8",
+          "reference": "light_modes"
+        },
+        {
+          "offset": 3,
+          "size": 2,
+          "name": "hue",
+          "type": "u16le",
+          "range": [
+            0,
+            359
+          ]
+        },
+        {
+          "offset": 5,
+          "size": 1,
+          "name": "saturation",
+          "type": "u8",
+          "range": [
+            0,
+            100
+          ]
+        },
+        {
+          "offset": 6,
+          "size": 1,
+          "name": "value",
+          "type": "u8",
+          "range": [
+            0,
+            100
+          ]
+        },
+        {
+          "offset": 7,
+          "size": 1,
+          "name": "brightness",
+          "type": "u8",
+          "range": [
+            0,
+            4
+          ],
+          "note": "ui_percent / 25, rounded"
+        },
+        {
+          "offset": 8,
+          "size": 1,
+          "name": "speed",
+          "type": "u8",
+          "range": [
+            0,
+            255
+          ],
+          "default": 128
+        }
+      ],
+      "payload_length": 9
+    },
+    "0x28": {
+      "name": "Vibration",
+      "dec": 40,
+      "config_fields": [
+        {
+          "offset": 0,
+          "name": "left_grip_level",
+          "range": [
+            0,
+            4
+          ]
+        },
+        {
+          "offset": 1,
+          "name": "right_grip_level",
+          "range": [
+            0,
+            4
+          ]
+        },
+        {
+          "offset": 2,
+          "name": "left_trigger_level",
+          "range": [
+            0,
+            4
+          ]
+        },
+        {
+          "offset": 3,
+          "name": "right_trigger_level",
+          "range": [
+            0,
+            4
+          ]
+        },
+        {
+          "offset": 4,
+          "name": "left_trigger_mode",
+          "range": [
+            0,
+            2
+          ]
+        },
+        {
+          "offset": 5,
+          "name": "right_trigger_mode",
+          "range": [
+            0,
+            2
+          ]
+        }
+      ],
+      "test_fields": [
+        {
+          "offset": 0,
+          "name": "left_grip_strength"
+        },
+        {
+          "offset": 1,
+          "name": "right_grip_strength"
+        },
+        {
+          "offset": 2,
+          "name": "left_trigger_strength"
+        },
+        {
+          "offset": 3,
+          "name": "right_trigger_strength"
+        },
+        {
+          "offset": 4,
+          "size": 2,
+          "name": "duration_ms",
+          "type": "u16le"
+        }
+      ]
+    },
+    "0x29": {
+      "name": "DpadDiagonalLock",
+      "dec": 41,
+      "fields": [
+        {
+          "offset": 0,
+          "size": 1,
+          "name": "enable"
+        }
+      ]
+    },
+    "0x2A": {
+      "name": "FineCalibration",
+      "dec": 42,
+      "dangerous": true
+    },
+    "0x2B": {
+      "name": "KeyMapping",
+      "dec": 43,
+      "payload_length": 10,
+      "fields": [
+        {
+          "offset": 0,
+          "name": "key_id"
+        },
+        {
+          "offset": 1,
+          "name": "mapping_id"
+        },
+        {
+          "offset": 2,
+          "name": "map[0].map_mode"
+        },
+        {
+          "offset": 3,
+          "name": "map[0].map_key_id"
+        },
+        {
+          "offset": 4,
+          "name": "map[1].map_mode"
+        },
+        {
+          "offset": 5,
+          "name": "map[1].map_key_id"
+        },
+        {
+          "offset": 6,
+          "name": "map[2].map_mode"
+        },
+        {
+          "offset": 7,
+          "name": "map[2].map_key_id"
+        },
+        {
+          "offset": 8,
+          "name": "turbo_times",
+          "range": [
+            0,
+            30
+          ]
+        },
+        {
+          "offset": 9,
+          "name": "toggle"
+        }
+      ]
+    },
+    "0x2C": {
+      "name": "Motion",
+      "dec": 44,
+      "payload_length": 52
+    },
+    "0x2D": {
+      "name": "Stick",
+      "dec": 45,
+      "payload_length": 55
+    },
+    "0x2E": {
+      "name": "StickCenter",
+      "dec": 46,
+      "payload_length": 3
+    },
+    "0x2F": {
+      "name": "Macro",
+      "dec": 47,
+      "step_payload_length": 12
+    },
+    "0x30": {
+      "name": "Trigger",
+      "dec": 48,
+      "payload_length": 16
+    },
+    "0x31": {
+      "name": "DpadStickSwap",
+      "dec": 49,
+      "fields": [
+        {
+          "offset": 0,
+          "size": 1,
+          "name": "enable"
+        }
+      ]
+    },
+    "0x32": {
+      "name": "ProfileSwitch",
+      "dec": 50,
+      "payload_length": 1,
+      "values": {
+        "0": "Profile1",
+        "1": "Profile2",
+        "2": "Profile3",
+        "3": "Profile4",
+        "4": "Shift"
+      }
+    },
+    "0x33": {
+      "name": "ProfileName",
+      "dec": 51,
+      "payload_length": 33,
+      "fields": [
+        {
+          "offset": 0,
+          "name": "cfg_idx"
+        },
+        {
+          "offset": 1,
+          "size": 32,
+          "name": "cfg_str",
+          "type": "utf8",
+          "null_terminated": true
+        }
+      ]
+    },
+    "0x34": {
+      "name": "ComboKeyTurbo",
+      "dec": 52,
+      "payload_length": 1
+    },
+    "0x35": {
+      "name": "KeyMappingBatch",
+      "dec": 53,
+      "payload": "u8[]"
+    },
+    "0x36": {
+      "name": "DongleVersion",
+      "dec": 54,
+      "payload": [],
+      "response_payload_length": 2,
+      "note": "u16le dongle firmware; meaningful only on 2.4G"
+    },
+    "0xF4": {
+      "name": "PrivateInputReport",
+      "dec": 244,
+      "direction": "device-to-host",
+      "total_length": 38,
+      "requires": "0x23 enable",
+      "fields": [
+        {
+          "offset": 0,
+          "name": "command",
+          "value": "0xF4"
+        },
+        {
+          "offset": 1,
+          "name": "action",
+          "value": 0
+        },
+        {
+          "offset": 2,
+          "name": "length",
+          "value": 38
+        },
+        {
+          "offset": 3,
+          "name": "reserved"
+        },
+        {
+          "offset": 4,
+          "size": 4,
+          "name": "key",
+          "type": "u32le"
+        },
+        {
+          "offset": 8,
+          "size": 2,
+          "name": "lx",
+          "type": "i16le"
+        },
+        {
+          "offset": 10,
+          "size": 2,
+          "name": "ly",
+          "type": "i16le"
+        },
+        {
+          "offset": 12,
+          "size": 2,
+          "name": "rx",
+          "type": "i16le"
+        },
+        {
+          "offset": 14,
+          "size": 2,
+          "name": "ry",
+          "type": "i16le"
+        },
+        {
+          "offset": 16,
+          "name": "lt"
+        },
+        {
+          "offset": 17,
+          "name": "rt"
+        },
+        {
+          "offset": 18,
+          "name": "profile_num"
+        },
+        {
+          "offset": 19,
+          "name": "record_key"
+        },
+        {
+          "offset": 20,
+          "size": 2,
+          "name": "software_version",
+          "type": "u16le"
+        },
+        {
+          "offset": 22,
+          "size": 2,
+          "name": "lx_raw",
+          "type": "i16le"
+        },
+        {
+          "offset": 24,
+          "size": 2,
+          "name": "ly_raw",
+          "type": "i16le"
+        },
+        {
+          "offset": 26,
+          "size": 2,
+          "name": "rx_raw",
+          "type": "i16le"
+        },
+        {
+          "offset": 28,
+          "size": 2,
+          "name": "ry_raw",
+          "type": "i16le"
+        },
+        {
+          "offset": 30,
+          "name": "lt_raw"
+        },
+        {
+          "offset": 31,
+          "name": "rt_raw"
+        },
+        {
+          "offset": 32,
+          "size": 4,
+          "name": "key_raw",
+          "type": "u32le"
+        },
+        {
+          "offset": 36,
+          "name": "change_sum"
+        },
+        {
+          "offset": 37,
+          "name": "checksum",
+          "formula": "sum(frame[0:37]) & 0xFF"
+        }
+      ]
+    },
+    "0xF5": {
+      "name": "KeyMappingBatchReport",
+      "dec": 245,
+      "direction": "device-to-host",
+      "payload_length": 10
+    },
+    "0xF6": {
+      "name": "RgbColorReport",
+      "dec": 246,
+      "direction": "device-to-host",
+      "format": "F6 <count> (<R><G><B>)*count",
+      "per_led_bytes": 3,
+      "c3_led_count": 6
+    }
+  },
+  "light_modes": {
+    "protocol": {
+      "0": "Disabled",
+      "1": "SingleColor",
+      "2": "Breathing",
+      "3": "Rainbow",
+      "4": "Colorful",
+      "5": "FollowBattery"
+    },
+    "ui_to_protocol": {
+      "0": 0,
+      "1": 5,
+      "2": 1,
+      "3": 2,
+      "4": 3
+    },
+    "protocol_to_ui": {
+      "0": 0,
+      "1": 2,
+      "2": 3,
+      "3": 4,
+      "4": 4,
+      "5": 1
+    }
+  },
+  "timing": {
+    "request_timeout_ms": 1800,
+    "heartbeat_interval_ms": 1000,
+    "battery_poll_interval_ms": 60000,
+    "write_serialization": "single in-flight request"
+  },
+  "known_frames": {
+    "baseinfo_query": "0020000424",
+    "heartbeat": "0021000425",
+    "light_query": "002700042b",
+    "light_reset": "002702042d",
+    "light_write_red_all": "0027010d02ff0100006464048083",
+    "dongle_version_query": "003600043a",
+    "raw_report_on": "00230105012a",
+    "raw_report_off": "002301050029",
+    "charge_sleep_query": "0024000428",
+    "report_rate_query": "002600042a",
+    "profile_query": "003200050037",
+    "profile_select_2": "00320205023b",
+    "note": "Hex strings show HID write bytes from report id up to and including checksum; pad with 0x00 to 65 bytes."
+  },
+  "minimal_read_battery": {
+    "steps": [
+      "enumerate HID devices, pick usage_page==0xFF7A (vendor 0x3537)",
+      "hid_write 65 bytes: 00 20 00 04 24 then 60 zeros",
+      "read up to 1800 ms, strip leading 0x00 if present",
+      "skip frames whose frame[0] != 0x20",
+      "verify sum(frame[0:length-1]) & 0xFF == frame[length-1]",
+      "battery = frame[21], usb_connected = frame[22] != 0"
+    ],
+    "python": "python/scripts/read_battery.py",
+    "python_single_file": "python/scripts/battery_minimal.py",
+    "powershell": "windows/Read-Battery.ps1",
+    "csharp": "windows/BatteryReader.cs"
+  },
+  "connection_modes": {
+    "usb-wired": {
+      "supported": true,
+      "pid": "0x10ED",
+      "path": "same 0x20 frame"
+    },
+    "2.4g-dongle": {
+      "supported": true,
+      "pid": "0x10EF",
+      "path": "same 0x20 frame, dongle transparently relays",
+      "extra": "0x36 returns dongle firmware"
+    },
+    "bluetooth": {
+      "official_pc_support": false,
+      "note": "GameSir Connect 1.17.5 contains no BLE/GATT code at all",
+      "route_a": "if firmware exposes usage_page 0xFF7A over BLE HID -> same 0x20 frame",
+      "route_b": "else standard BLE Battery Service 0x180F / characteristic 0x2A19 (u8 percent)",
+      "verify_with": [
+        "python/scripts/discover.py",
+        "python/scripts/bt_gatt_battery.py --scan"
+      ]
+    }
+  }
+}

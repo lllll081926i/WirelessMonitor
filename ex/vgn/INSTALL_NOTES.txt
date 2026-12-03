@@ -1,0 +1,42 @@
+安装包与解包产物说明
+====================
+
+01_installer/
+  VGN_VHUB_installer.exe  —— 已移除（141 MB，原始附件路径见下）。重新放回即可复现。
+  原始附件: /root/.dsh/attachments/v1/files/77/773ffaaec...94d/VGN_VHUB_installer.exe
+  sha256  : 773ffaaec81590aeadaca9385acf5eeee2d7ab7df972c6f5801716722c3b294d
+
+02_extract/
+  NSIS 解包中间产物：
+    $PLUGINSDIR/app-64.7z     140 MB  实际应用
+    $PLUGINSDIR/*.dll         NSIS 插件（nsis7z / nsExec / UAC ...）
+    $R0/Uninstall VGN VHUB.exe
+
+03_app/
+  app-64.7z 解包后的 Electron 应用：
+    VGN VHUB.exe
+    resources/app.asar        66 MB  ← 主程序（已解到 app_asar/）
+    resources/app.asar.unpacked/node_modules/  原生模块备份
+    resources/ext/xii_audsrv.exe, xii_uninit.exe
+    *.dll  (*.sys / *.inf 不存在 —— 没有内核驱动)
+  子目录 03_app/app_asar/      已解包的 asar
+    dist/main/index.jsc        V8 字节码（未反编译，仅提取符号）
+    dist/renderer/assets/      明文渲染层 JS（协议全在这里）
+    node_modules/@vgnlab/      原生模块
+      vgn-serve:  音频/显示器/Xear SDK（Rust + hidapi）
+      vgn-lighting-engine: 音乐律动/舞台灯效（Rust + hidapi）
+
+00_web/
+  网页客户端 https://drive.vgnlab.com.cn/ 的全量静态资源（与 Electron 渲染层同源）
+    index-BfN6tzNB.js         3.7 MB 主包
+    assets/*.js, *.css        28 个懒加载 chunk
+
+raw/
+  pretty/   美化后的 JS
+  classes/  按类切分的单文件（web 25 个 / app 43 个）
+  scripts/  最初的逆向辅助脚本（已复制到 tools/）
+
+清理建议
+--------
+如果只要协议资料和工具，可删除 02_extract/ 与 03_app/（共 ~600 MB），
+docs/ + data/ + tools/ + README.md 合计不到 1 MB 即可独立使用。

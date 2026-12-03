@@ -11,63 +11,67 @@
 
 #![windows_subsystem = "windows"]
 
+mod bt;
+mod canvas;
 mod devices;
+mod fallback;
+mod gauge;
 mod hid;
+mod hid_battery;
+mod icons;
+mod names;
 mod input_watch;
 mod plugin;
 mod plugins;
+mod poller;
+mod probe;
+mod proto;
 mod settings;
 mod store;
 mod tray;
 mod ui;
 mod widget;
+mod xbox;
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::Devices::Bluetooth::{
+    GUID_BLUETOOTHLE_DEVICE_INTERFACE, GUID_BTHPORT_DEVICE_INTERFACE,
+};
+use windows_sys::Win32::Devices::HumanInterfaceDevice::GUID_DEVINTERFACE_HID;
 use windows_sys::Win32::Foundation::{
     GetLastError, HWND, LPARAM, WPARAM, ERROR_ALREADY_EXISTS, INVALID_HANDLE_VALUE,
 };
-use windows_sys::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject,
-};
+use windows_sys::Win32::System::Power::{RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification};
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+use windows_sys::Win32::UI::Input::Ime::ImmDisableIME;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
-    GetWindowLongPtrW, KillTimer, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetTimer, SetWindowLongPtrW, TranslateMessage, MSG, PM_REMOVE, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST,
-    WM_SETTINGCHANGE, WM_TIMER, WM_INPUT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
-    DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, GWL_USERDATA, PBT_APMRESUMEAUTOMATIC,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetMessageW,
+    GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterDeviceNotificationW, SetTimer, SetWindowLongPtrW, TranslateMessage,
+    UnregisterDeviceNotification, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVNODES_CHANGED,
+    DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W,
+    GWL_USERDATA, HWND_MESSAGE, MSG, PBT_APMRESUMEAUTOMATIC, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_DEVICECHANGE, WM_INPUT, WM_POWERBROADCAST, WM_TIMER, WNDCLASSEXW,
 };
 
-use plugin::{BatteryPlugin, DeviceState, PluginConfig};
+use plugin::{DeviceState, PluginConfig};
 use store::Store;
 use tray::Tray;
-use widget::Anchor;
+use widget::{Anchor, GaugeStyle};
 
-const WM_RESULTS: u32 = WM_APP + 2;
 const WM_WIDGET_CLICK: u32 = WM_APP + 3;
 const WM_FORCE_POLL: u32 = WM_APP + 4;
+/// 轮询线程回了快照（`lparam` 是堆上的 `Snapshot`）。
+const WM_POLL_DONE: u32 = WM_APP + 5;
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const TIMER_TICK: usize = 1;
 const TIMER_DEBOUNCE: usize = 2;
-
-/// Explorer 重启广播的消息号，进程内缓存一份。
-fn taskbar_created_msg() -> u32 {
-    use std::sync::OnceLock;
-    static ID: OnceLock<u32> = OnceLock::new();
-    *ID.get_or_init(|| unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(wide(
-            "TaskbarCreated",
-        )
-        .as_ptr())
-    })
-}
+const TIMER_INPUT: usize = 3;
 
 /// 参与显示的设备条目（可能来自缓存，也可能是本次读到的）。
 struct Entry {
@@ -79,6 +83,9 @@ struct Entry {
     percent: Option<u8>,
     charging: bool,
     offline: bool,
+    wake_pending: bool,
+    /// 用户手动指定的图标（右键菜单「设备图标」），`None` = 自动判断。
+    icon: Option<plugin::Form>,
     /// 已经提醒到第几档（0 = 还没提醒过）。
     low_stage: usize,
 }
@@ -88,32 +95,51 @@ const LOW_STAGES: [u8; 3] = [30, 20, 10];
 
 struct App {
     hwnd: HWND,
-    plugins: Vec<Box<dyn BatteryPlugin>>,
-    config: PluginConfig,
+    /// 轮询线程句柄：所有 HID / 蓝牙 I/O 在那里跑。
+    poller: poller::Poller,
     entries: Vec<Entry>,
     store: Store,
+    store_dirty: bool,
     anchor: Anchor,
     h_offset: i32,
     v_offset: i32,
     interval_minutes: u32,
+    /// 任务栏最多同时显示几台设备（0 = 全部）。
+    max_shown: u32,
+    /// 电量视觉方案（文字条 / 圆环 / 点阵刻度）。
+    gauge: GaugeStyle,
     light: bool,
     tray: Tray,
     last_poll: Instant,
     /// 手柄需要不断探测在线状态（插着 dongle、手柄开关机不会触发设备变更广播）。
     last_gamepad_poll: Instant,
-    stop: Arc<AtomicBool>,
-    refresh_evt: *mut c_void,
+    /// 蓝牙在线状态探测（连接/断开不一定有广播，且不能等 15 分钟轮询）。
+    last_bt_poll: Instant,
+    last_wake_poll: Option<Instant>,
+    wake_wanted: u8,
+    wake_registered: u8,
+    wake_activity: u8,
+    menu_open: bool,
+    taskbar: widget::TaskbarState,
 }
 
 impl App {
-    fn save(&self) {
-        let mut store = self.store.clone();
-        store.anchor = self.anchor.to_u32();
-        store.h_offset = self.h_offset;
-        store.v_offset = self.v_offset;
-        store.interval = self.interval_minutes;
-        store.devices = self.store.devices.clone();
-        store.save();
+    fn save(&mut self, exiting: bool) {
+        let anchor = self.anchor.to_u32();
+        let gauge = self.gauge.to_u32();
+        self.store_dirty |= self.store.anchor != anchor
+            || self.store.h_offset != self.h_offset
+            || self.store.v_offset != self.v_offset
+            || self.store.interval != self.interval_minutes
+            || self.store.gauge != gauge;
+        self.store.anchor = anchor;
+        self.store.h_offset = self.h_offset;
+        self.store.v_offset = self.v_offset;
+        self.store.interval = self.interval_minutes;
+        self.store.gauge = gauge;
+        if (self.store_dirty || exiting) && self.store.save() {
+            self.store_dirty = false;
+        }
     }
 
     /// 用缓存先把界面画出来（程序重启后设备还在休眠时也有内容）。
@@ -124,7 +150,7 @@ impl App {
             .store
             .ordered_devices()
             .into_iter()
-            .filter(|d| d.shown && d.kind != plugin::Kind::Gamepad)
+            .filter(|d| d.shown && d.kind != plugin::Kind::Gamepad && !fallback::is_fallback(&d.plugin_id))
             .map(|d| Entry {
                 key: d.key.clone(),
                 plugin_id: d.plugin_id.clone(),
@@ -134,6 +160,8 @@ impl App {
                 percent: d.percent,
                 charging: d.charging,
                 offline: true,
+                wake_pending: false,
+                icon: d.icon,
                 low_stage: 0,
             })
             .collect();
@@ -146,12 +174,10 @@ impl App {
     /// - 手柄：不在线就不显示（连缓存也不占位）。
     fn apply(&mut self, states: Vec<DeviceState>) {
         for st in states {
-            let Some(plugin) = self.plugins.iter().find(|p| p.id() == st.plugin_id) else {
-                continue;
-            };
-            let plugin_id = plugin.id().to_string();
+            let plugin_id = st.plugin_id.clone();
             let key = store::CachedDevice::make_key(&plugin_id, &st.name);
             let fresh = st.percent();
+            let wake_pending = st.offline() || fresh.is_none();
 
             // 手柄：读不到就是不在线，直接从界面上撤掉
             if st.kind == plugin::Kind::Gamepad && fresh.is_none() {
@@ -159,8 +185,15 @@ impl App {
                 continue;
             }
 
-            self.store
-                .remember(&plugin_id, &st.name, st.kind, fresh, st.charging());
+            self.store_dirty |= self.store.remember(
+                &plugin_id,
+                &st.name,
+                st.kind,
+                fresh,
+                st.charging(),
+                !st.offline() && fresh.is_some(),
+            );
+            let icon = self.store.device(&key).and_then(|d| d.icon);
 
             match self.entries.iter_mut().find(|e| e.key == key) {
                 Some(entry) => {
@@ -170,7 +203,9 @@ impl App {
                     }
                     entry.charging = st.charging();
                     entry.offline = st.offline();
+                    entry.wake_pending = wake_pending;
                     entry.link = st.link;
+                    entry.icon = icon;
                     // 电量上升（充过电）就重置提醒档位，下次掉下来重新提醒
                     if fresh.zip(previous).map(|(now, was)| now > was).unwrap_or(false) {
                         entry.low_stage = 0;
@@ -185,14 +220,16 @@ impl App {
                     percent: fresh,
                     charging: st.charging(),
                     offline: st.offline(),
+                    wake_pending,
+                    icon,
                     low_stage: 0,
                 }),
             }
         }
         self.sync_visibility();
-        self.last_poll = Instant::now();
+        self.sync_input_watch();
         self.check_low_battery();
-        self.save();
+        self.save(false);
         self.redraw();
     }
 
@@ -213,8 +250,12 @@ impl App {
     }
 
     /// 当前应该显示在任务栏上的条目。
+    ///
+    /// 超出「显示数量」上限的条目不会画出来（但仍然读电量、仍然在右键菜单里），
+    /// 这样临时调小上限不会丢掉设备，调回来立刻恢复。
     fn visible_entries(&self) -> Vec<&Entry> {
-        self.entries
+        let mut out: Vec<&Entry> = self
+            .entries
             .iter()
             .filter(|e| {
                 self.store
@@ -222,11 +263,18 @@ impl App {
                     .map(|d| d.shown)
                     .unwrap_or(true)
             })
-            .collect()
+            .collect();
+        if self.max_shown > 0 {
+            out.truncate(self.max_shown as usize);
+        }
+        out
     }
 
     fn tooltip(&self) -> String {
         let visible = self.visible_entries();
+        if self.entries.is_empty() {
+            return "未找到设备：确认接收器已插好、设备已开机；右键可打开设置".to_string();
+        }
         if visible.is_empty() {
             return "未选择要显示的设备（右键菜单里勾选）".to_string();
         }
@@ -257,11 +305,14 @@ impl App {
         // 调试：WIRELESS_MONITOR_FAKE_CHARGE=1 时把所有设备当充电中显示，
         // 用于截图核对「闪电代替百分比」的视觉效果。
         let fake_charge = std::env::var_os("WIRELESS_MONITOR_FAKE_CHARGE").is_some();
-        let items: Vec<widget::Item> = self
+        let mut items: Vec<widget::Item> = self
             .visible_entries()
             .into_iter()
             .map(|e| widget::Item {
                 kind: e.kind,
+                form: e
+                    .icon
+                    .unwrap_or_else(|| plugin::form_of(e.kind, &e.name, e.link)),
                 percent: e.percent,
                 charging: e.charging || fake_charge,
                 // 读到过电量就一直正常显示；休眠时保持原色
@@ -270,11 +321,41 @@ impl App {
             })
             .collect();
 
+        // 调试：WIRELESS_MONITOR_FAKE_ICONS=<百分比> 时额外列出全部图标形状，
+        // 用于核对矢量图标在不同 DPI 下的观感。
+        if let Some(v) = std::env::var_os("WIRELESS_MONITOR_FAKE_ICONS") {
+            let pct: u8 = v.to_string_lossy().parse().unwrap_or(88);
+            for form in plugin::Form::ALL {
+                items.push(widget::Item {
+                    kind: plugin::Kind::Other,
+                    form,
+                    percent: Some(pct),
+                    charging: false,
+                    dim: false,
+                    low: false,
+                });
+            }
+        }
+
         if widget::alive() {
-            widget::set_items(items, tip);
-            self.tray.clear();
+            if items.is_empty() && self.entries.is_empty() {
+                // 一台设备都没找到：任务栏上什么都不显示（不留占位条），
+                // 但挂一个托盘图标，右键菜单仍然点得开，
+                // 否则程序会彻底隐身，连「立即刷新 / 退出」都够不着。
+                widget::set_items(Vec::new(), tip);
+                self.tray.update(&[(
+                    stable_id("no-device"),
+                    "未找到设备（右键设置）".into(),
+                    None,
+                    false,
+                    true,
+                )]);
+            } else {
+                widget::set_items(items, tip);
+                self.tray.clear();
+            }
         } else {
-            let list: Vec<(u32, String, Option<u8>, bool, bool)> = self
+            let mut list: Vec<(u32, String, Option<u8>, bool, bool)> = self
                 .visible_entries()
                 .into_iter()
                 .map(|e| {
@@ -287,6 +368,9 @@ impl App {
                     )
                 })
                 .collect();
+            if list.is_empty() && self.entries.is_empty() {
+                list.push((stable_id("no-device"), "未找到设备（右键设置）".into(), None, false, true));
+            }
             self.tray.update(&list);
         }
     }
@@ -330,6 +414,7 @@ impl App {
                 self.anchor,
                 self.h_offset,
                 self.v_offset,
+                self.gauge,
             );
             if !ok {
                 return;
@@ -340,57 +425,126 @@ impl App {
         widget::keep_on_top();
     }
 
-    /// 有设备读不到电量、且用户刚动过对应类别的输入：立即单独重读一次。
-    ///
-    /// 取代以前那种“无脑重试三次”的做法 —— 重试唤不醒休眠设备，
-    /// 而用户动一下鼠标/键盘之后设备一定在线，这一次读必定成功。
+    fn sync_input_watch(&mut self) {
+        self.wake_wanted = self.visible_entries().into_iter().filter(|entry| entry.wake_pending)
+            .fold(0, |mask, entry| mask | wake_channel(entry.kind));
+        self.wake_registered = input_watch::update_registration(self.hwnd, self.wake_registered, self.wake_wanted);
+        self.wake_activity &= self.wake_wanted;
+    }
+
     fn retry_woken_devices(&mut self) {
-        let mouse_active = input_watch::take_mouse_activity();
-        let key_active = input_watch::take_key_activity();
-        crate::log(&format!(
-            "retry_woken: mouse={} key={}",
-            mouse_active, key_active
-        ));
-        if !mouse_active && !key_active {
-            return;
-        }
-        // 找出“当前显示着但没读到电量”的设备所属插件
+        let activity = std::mem::take(&mut self.wake_activity);
         let mut targets: Vec<String> = Vec::new();
         for e in self.visible_entries() {
-            // 只对「电量是 ?」的设备生效：没读到才是休眠导致的
-            if e.percent.is_some() {
-                continue;
-            }
-            let want: bool = match e.kind {
-                plugin::Kind::Mouse => mouse_active,
-                plugin::Kind::Keyboard => key_active,
-                // 手柄/耳机暂时用鼠标动作也一起试
-                _ => mouse_active || key_active,
-            };
-            if want && !targets.contains(&e.plugin_id) {
+            if e.wake_pending && activity & wake_channel(e.kind) != 0 && !targets.contains(&e.plugin_id) {
                 targets.push(e.plugin_id.clone());
             }
         }
         if targets.is_empty() {
             return;
         }
-        for id in targets {
-            crate::log(&format!("retry_woken_devices: 补读 {}", id));
-            let states = devices::poll_plugin(&self.plugins, &self.config, &id);
-            if !states.is_empty() {
-                self.apply(states);
+        self.last_wake_poll = Some(Instant::now());
+        // HID 读会阻塞到超时，不能在本线程做 —— 交给轮询线程
+        self.poller.request(poller::Request::PollPlugins(targets));
+    }
+
+    fn poll_now(&mut self) {
+        self.last_poll = Instant::now();
+        self.last_gamepad_poll = Instant::now();
+        self.last_bt_poll = Instant::now();
+        // 真正的 HID / 蓝牙 I/O 在轮询线程，本线程只负责投递请求
+        self.poller.request(poller::Request::Poll(poller::Scope::Full));
+    }
+
+    /// 收下一轮轮询结果并合入界面。
+    ///
+    /// 这是 UI 线程唯一处理快照的地方 —— 纯内存操作，微秒级。
+    fn accept(&mut self, snap: poller::Snapshot) {
+        crate::log(&format!(
+            "poll {:?}: {} 台 / {} ms",
+            snap.scope,
+            snap.states.len(),
+            snap.elapsed.as_millis()
+        ));
+        match snap.scope {
+            poller::Scope::Full => {
+                let seen: Vec<String> = snap
+                    .states
+                    .iter()
+                    .map(|s| store::CachedDevice::make_key(&s.plugin_id, &s.name))
+                    .collect();
+                // 兜底设备拿不到就是不在线，不该留旧值占位
+                self.entries.retain(|e| {
+                    !fallback::is_fallback(&e.plugin_id) || seen.contains(&e.key)
+                });
+                for entry in &mut self.entries {
+                    entry.wake_pending = false;
+                }
+                self.remove_missing_gamepads(&snap.states);
+                self.apply(snap.states);
+            }
+            poller::Scope::Gamepads => {
+                let removed = self.remove_missing_gamepads(&snap.states);
+                if !snap.states.is_empty() {
+                    self.apply(snap.states);
+                } else if removed {
+                    self.redraw();
+                }
+            }
+            poller::Scope::Bluetooth => {
+                let alive: Vec<String> = snap
+                    .states
+                    .iter()
+                    .map(|s| store::CachedDevice::make_key(&s.plugin_id, &s.name))
+                    .collect();
+                let before = self.entries.len();
+                self.entries
+                    .retain(|e| !(e.plugin_id == fallback::BT_ID && !alive.contains(&e.key)));
+                let dropped = self.entries.len() != before;
+                if !snap.states.is_empty() {
+                    self.apply(snap.states);
+                } else if dropped {
+                    self.redraw();
+                }
+            }
+            poller::Scope::Woken => {
+                if !snap.states.is_empty() {
+                    self.apply(snap.states);
+                }
             }
         }
     }
 
-    fn poll_now(&mut self) {
-        let priority = self.store.priority_plugin_ids();
-        let states = devices::poll_all(&self.plugins, &self.config, &priority);
-        self.apply(states);
-        self.last_gamepad_poll = Instant::now();
-        // 一轮读取会临时分配不少缓冲，读完就把工作集收回去，
-        // 让任务管理器里看到的内存回到常驻大小。
-        trim_working_set();
+    /// 菜单打开前先刷新一次，保证「顶部：当前接入」是最新的。
+    ///
+    /// 蓝牙连接/断开不到 5 秒就会在这里被捕捉到，
+    /// 用户点右键看到的就是此刻真实接入的设备。
+    fn refresh_for_menu(&mut self) {
+        self.poll_now();
+    }
+
+    fn refresh_shell(&mut self) {
+        let taskbar = widget::taskbar_state();
+        let light = settings::light_taskbar();
+        if self.light != light {
+            self.light = light;
+            widget::set_theme(light);
+            self.tray.set_theme(light);
+            self.redraw();
+        }
+        if self.taskbar.hwnd != taskbar.hwnd {
+            widget::destroy();
+            self.tray.clear();
+            self.reconcile();
+            self.redraw();
+        } else if self.taskbar != taskbar {
+            widget::refresh_layout();
+        }
+        self.taskbar = taskbar;
+        if !taskbar.hwnd.is_null() && !widget::alive() {
+            self.reconcile();
+        }
+        widget::follow_tray_width();
     }
 
     /// 手柄在线状态探测（每 15 秒一次）。
@@ -406,28 +560,39 @@ impl App {
             return;
         }
         self.last_gamepad_poll = Instant::now();
-        let ids: Vec<&'static str> = self
-            .plugins
-            .iter()
-            .filter(|p| p.kind() == plugin::Kind::Gamepad)
-            .map(|p| p.id())
-            .collect();
-        for id in ids {
-            let states = devices::poll_plugin(&self.plugins, &self.config, id);
-            if states.is_empty() {
-                // 手柄离线时它那个 HID 集合会整个从枚举里消失，
-                // 根本不会有 DeviceState 送上来 —— 直接按插件 id 清掉。
-                self.entries.retain(|e| e.plugin_id != id);
-                continue;
-            }
-            self.apply(states);
-        }
+        self.poller.request(poller::Request::Poll(poller::Scope::Gamepads));
     }
 
-    fn request_refresh(&self) {
-        unsafe {
-            SetEvent(self.refresh_evt);
+    /// 蓝牙在线探测（默认 5 秒一次）。
+    ///
+    /// 蓝牙耳机的连接/断开只在 `DBT_DEVNODES_CHANGED` 里能及时看到，
+    /// 而这个广播在部分机型（A2DP 通道内重连、耳机自动休眠）根本不发或者发得很晚。
+    /// 只靠用户设的轮询间隔（默认 15 分钟）就会出现“连上了半天不出图标”。
+    ///
+    /// 开销控制：
+    /// * 不跑厂商插件（它们会唤醒休眠设备），也不枚举 HID 接口；
+    /// * 枚举走 `CM_Get_Device_ID_ListW` 按枚举器前缀过滤，不扫全机设备树。
+    fn poll_bluetooth_if_due(&mut self) {
+        const BT_INTERVAL: Duration = Duration::from_secs(5);
+        if self.last_bt_poll.elapsed() < BT_INTERVAL {
+            return;
         }
+        self.last_bt_poll = Instant::now();
+        self.poller.request(poller::Request::Poll(poller::Scope::Bluetooth));
+    }
+
+    fn remove_missing_gamepads(&mut self, states: &[DeviceState]) -> bool {
+        let previous = self.entries.len();
+        self.entries.retain(|entry| {
+            // 兜底来源的手柄（比如蓝牙连的）不在厂商插件的结果里，
+            // 15 秒的手柄探测不能把它当成「已关机」撤掉。
+            entry.kind != plugin::Kind::Gamepad
+                || fallback::is_fallback(&entry.plugin_id)
+                || states
+                    .iter()
+                    .any(|state| state.plugin_id == entry.plugin_id && state.name == entry.name)
+        });
+        previous != self.entries.len()
     }
 
     fn due(&self) -> bool {
@@ -435,6 +600,14 @@ impl App {
             return false;
         }
         self.last_poll.elapsed() >= Duration::from_secs(self.interval_minutes as u64 * 60)
+    }
+}
+
+fn wake_channel(kind: plugin::Kind) -> u8 {
+    match kind {
+        plugin::Kind::Mouse => input_watch::MOUSE,
+        plugin::Kind::Keyboard => input_watch::KEYBOARD,
+        _ => 0,
     }
 }
 
@@ -490,12 +663,25 @@ fn main() {
         raw_to_console();
         return;
     }
+    if args.iter().any(|a| a == "--bt") {
+        bt_to_console();
+        return;
+    }
+    if args.iter().any(|a| a == "--bt-online") {
+        bt_online_to_console();
+        return;
+    }
+    if args.iter().any(|a| a == "--std") {
+        std_to_console();
+        return;
+    }
     if args.iter().any(|a| a == "--quit") {
         quit_running();
         return;
     }
 
     unsafe {
+        ImmDisableIME(u32::MAX);
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
@@ -528,6 +714,8 @@ fn main() {
     let h_offset = store.h_offset;
     let v_offset = store.v_offset;
     let interval = ui::load_interval(&store);
+    let max_shown = ui::load_max_shown(&store);
+    let gauge = ui::load_gauge(&store);
 
     let class_name = wide("WirelessMonitorWnd");
     let hinstance = unsafe {
@@ -540,19 +728,19 @@ fn main() {
         wc.lpfnWndProc = Some(wnd_proc);
         wc.hInstance = hinstance;
         wc.lpszClassName = class_name.as_ptr();
-        wc.hCursor = LoadCursorW(std::ptr::null_mut(), 32512u16 as *const u16);
         if RegisterClassExW(&wc) == 0 {
             return;
-        }        let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
+        }
+        let hwnd = CreateWindowExW(
+            0,
             class_name.as_ptr(),
-            wide("无线设备电量").as_ptr(),
-            WS_POPUP,
+            std::ptr::null(),
             0,
             0,
             0,
             0,
-            std::ptr::null_mut(),
+            0,
+            HWND_MESSAGE,
             std::ptr::null_mut(),
             hinstance,
             std::ptr::null(),
@@ -561,25 +749,73 @@ fn main() {
             return;
         }
 
-        let refresh_evt = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
-        let stop = Arc::new(AtomicBool::new(false));
+        let mut filter: DEV_BROADCAST_DEVICEINTERFACE_W = std::mem::zeroed();
+        filter.dbcc_size = std::mem::size_of_val(&filter) as u32;
+        filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+
+        // 三类接口都要注册：
+        // * HID —— 接收器插拔、鼠标键盘的 HID 集合增减；
+        // * BTHPORT —— 蓝牙适配器本身
+        // * BLUETOOTHLE —— BLE 设备（真无线耳机、BLE 键鼠）
+        //
+        // 蓝牙设备连上/断开不一定产生 HID 接口事件（耳机的音频通道与 HID 无关），
+        // 不注册后两个就只能等定时轮询，用户会看到图标迟迟不出现、不消失。
+        let guids = [
+            GUID_DEVINTERFACE_HID,
+            GUID_BTHPORT_DEVICE_INTERFACE,
+            GUID_BLUETOOTHLE_DEVICE_INTERFACE,
+        ];
+        let mut notifies: Vec<*mut c_void> = Vec::new();
+        for guid in guids {
+            filter.dbcc_classguid = guid;
+            let h = RegisterDeviceNotificationW(
+                hwnd,
+                (&filter as *const DEV_BROADCAST_DEVICEINTERFACE_W).cast(),
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            );
+            if !h.is_null() {
+                notifies.push(h);
+            }
+        }
+        let power_notify = RegisterSuspendResumeNotification(hwnd, DEVICE_NOTIFY_WINDOW_HANDLE);
+        if notifies.is_empty() || power_notify == 0 {
+            log("注册设备或电源通知失败，将使用定时刷新");
+        }
+
+        // 轮询线程：所有 HID / 蓝牙 I/O 在那里跑，
+        // 回传只用 PostMessage，UI 线程不碰任何设备句柄。
+        let poll_target = hwnd as usize;
+        let poller = poller::Poller::spawn(move |snap| {
+            let boxed = Box::into_raw(Box::new(snap)) as isize;
+            if PostMessageW(poll_target as HWND, WM_POLL_DONE, 0, boxed) == 0 {
+                // 投递失败（窗口已销毁）：自己回收，避免泄漏
+                drop(Box::from_raw(boxed as *mut poller::Snapshot));
+            }
+        });
 
         let app = Box::new(App {
             hwnd,
-            plugins,
-            config,
+            poller,
             entries: Vec::new(),
             store,
+            store_dirty: false,
             anchor,
             h_offset,
             v_offset,
             interval_minutes: interval,
+            max_shown,
+            gauge,
             light,
             tray: Tray::new(hwnd, WM_TRAY_CALLBACK, light),
             last_poll: Instant::now(),
             last_gamepad_poll: Instant::now(),
-            stop: stop.clone(),
-            refresh_evt,
+            last_bt_poll: Instant::now(),
+            last_wake_poll: None,
+            wake_wanted: 0,
+            wake_registered: 0,
+            wake_activity: 0,
+            menu_open: false,
+            taskbar: widget::taskbar_state(),
         });
         let app_ptr = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWL_USERDATA, app_ptr as isize);
@@ -589,32 +825,21 @@ fn main() {
         (*app_ptr).reconcile();
         (*app_ptr).poll_now();
 
-        // 注册 Raw Input：只为了在设备休眠读不到电量时，
-        // 用户一动鼠标/键盘就能立即补读（见 input_watch.rs）。
-        input_watch::register(hwnd);
-
-        // 不需要额外的后台线程：UI 线程的 1 秒心跳里直接用
-        // WaitForSingleObject(...,0) 检查刷新事件就能做到即时响应，
-        // 少一个线程就少一份 1MB 栈预留与内核对象。
         SetTimer(hwnd, TIMER_TICK, 1000, None);
-
-        // 启动后把工作集收一圈：一次性分配的字形位图、枚举缓冲
-        // 都已释放，常驻页都是真正要用的。
-        trim_working_set();
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        while PeekMessageW(&mut msg, std::ptr::null_mut(), WM_RESULTS, WM_RESULTS, PM_REMOVE) != 0 {
-            let ptr = msg.lParam as *mut Vec<DeviceState>;
-            if !ptr.is_null() {
-                drop(Box::from_raw(ptr));
+        if !notifies.is_empty() {
+            for h in notifies {
+                UnregisterDeviceNotification(h);
             }
         }
-        stop.store(true, Ordering::SeqCst);
-        SetEvent(refresh_evt);
+        if power_notify != 0 {
+            UnregisterSuspendResumeNotification(power_notify);
+        }
         drop(Box::from_raw(app_ptr));
         let _ = mutex;
     }
@@ -625,22 +850,12 @@ fn main() {
 // ---------------------------------------------------------------------------
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
-    // Explorer 重启广播：任务栏被重建，挂件要重新挂一次
-    if msg != 0 && msg == taskbar_created_msg() {
-        widget::rebuild_if_needed();
-        if let Some(app) = app_mut(hwnd) {
-            app.reconcile();
-        }
-        return 0;
-    }
     match msg {
-        WM_RESULTS => {
-            let ptr = lp as *mut Vec<DeviceState>;
-            if !ptr.is_null() {
-                let states = *Box::from_raw(ptr);
-                if let Some(app) = app_mut(hwnd) {
-                    app.apply(states);
-                }
+        WM_POLL_DONE => {
+            // 接管堆上的快照并立刻释放
+            let snap = unsafe { Box::from_raw(lp as *mut poller::Snapshot) };
+            if let Some(app) = app_mut(hwnd) {
+                app.accept(*snap);
             }
             0
         }
@@ -664,8 +879,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_DEVICECHANGE => {
             let ev = wp as u32;
+            // DBT_DEVNODES_CHANGED：设备节点树变了，蓝牙设备连上/断开会发这个。
+            // 它不带具体设备信息，也不保证含 arrival/remove，所以只能“重新扫一遗”。
             if ev == DBT_DEVICEARRIVAL || ev == DBT_DEVICEREMOVECOMPLETE {
                 SetTimer(hwnd, TIMER_DEBOUNCE, 2500, None);
+            } else if ev == DBT_DEVNODES_CHANGED {
+                // 防抖（比插拔短）：系统会在短时间内连发好几个。
+                SetTimer(hwnd, TIMER_DEBOUNCE, 900, None);
             }
             1
         }
@@ -679,65 +899,43 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             if wp == TIMER_DEBOUNCE {
                 KillTimer(hwnd, TIMER_DEBOUNCE);
                 if let Some(app) = app_mut(hwnd) {
-                    app.request_refresh();
+                    app.poll_now();
+                }
+            } else if wp == TIMER_INPUT {
+                KillTimer(hwnd, TIMER_INPUT);
+                if let Some(app) = app_mut(hwnd) {
+                    app.retry_woken_devices();
                 }
             } else if wp == TIMER_TICK {
-                let mut force = false;
                 if let Some(app) = app_mut(hwnd) {
-                    // 刷新事件：菜单点了「立即刷新」或设备变化
-                    if WaitForSingleObject(app.refresh_evt, 0) == 0 {
-                        force = true;
-                    }
                     if app.due() {
-                        force = true;
-                    }
-                    // 只在「电量是 ?」且用户刚动过对应设备时补读一次
-                    app.retry_woken_devices();
-                    // 手柄：短周期探测在线状态，下线就从界面撤掉
-                    app.poll_gamepads_if_due();
-                    widget::follow_tray_width();
-                    if force {
                         app.poll_now();
+                    } else {
+                        app.poll_gamepads_if_due();
+                        app.poll_bluetooth_if_due();
                     }
+                    app.refresh_shell();
                 }
             }
             0
         }
         WM_INPUT => {
-            input_watch::on_input(wp, lp);
-            0
-        }
-        WM_SETTINGCHANGE => {
-            if lp != 0 {
-                let p = lp as *const u16;
-                let mut len = 0usize;
-                while *p.add(len) != 0 {
-                    len += 1;
-                }
-                let name = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
-                if name == "ImmersiveColorSet" {
-                    let light = settings::light_taskbar();
-                    if let Some(app) = app_mut(hwnd) {
-                        if app.light != light {
-                            app.light = light;
-                            widget::set_theme(light);
-                            app.tray.set_theme(light);
-                            app.redraw();
+            if let Some(app) = app_mut(hwnd) {
+                let wanted = app.wake_wanted & !app.wake_activity;
+                if wanted != 0 {
+                    let activity = input_watch::on_input(lp, wanted);
+                    if activity != 0 && app.wake_activity == 0 {
+                        let delay = app.last_wake_poll.map_or(120, |last| {
+                            (1000_u32.saturating_sub(last.elapsed().as_millis().min(1000) as u32)).max(120)
+                        });
+                        if SetTimer(hwnd, TIMER_INPUT, delay, None) == 0 {
+                            return DefWindowProcW(hwnd, msg, wp, lp);
                         }
                     }
+                    app.wake_activity |= activity;
                 }
             }
-            0
-        }
-        WM_DISPLAYCHANGE => {
-            widget::refresh_layout();
-            0
-        }
-        WM_ENDSESSION => {
-            if wp != 0 {
-                DestroyWindow(hwnd);
-            }
-            0
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_CLOSE => {
             DestroyWindow(hwnd);
@@ -745,10 +943,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_DESTROY => {
             if let Some(app) = app_mut(hwnd) {
-                app.stop.store(true, Ordering::SeqCst);
-                SetEvent(app.refresh_evt);
+                input_watch::update_registration(hwnd, app.wake_registered, 0);
                 app.tray.clear();
-                app.save();
+                app.save(true);
             }
             widget::destroy();
             PostQuitMessage(0);
@@ -767,19 +964,15 @@ unsafe fn app_mut(hwnd: HWND) -> Option<&'static mut App> {
     }
 }
 
-/// 把工作集收一圈。启动完成或一轮大分配结束后调一次，
-/// 让任务管理器里看到的内存回到真实常驻大小。
-pub fn trim_working_set() {
-    use windows_sys::Win32::System::ProcessStatus::EmptyWorkingSet;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    unsafe {
-        EmptyWorkingSet(GetCurrentProcess());
-    }
-}
-
 fn handle_menu(hwnd: HWND) {
     unsafe {
         let Some(app) = app_mut(hwnd) else { return };
+        if app.menu_open {
+            return;
+        }
+        app.menu_open = true;
+        // 先把设备状态刷到最新：顶部「当前接入」必须是此刻的真实情况
+        app.refresh_for_menu();
         let states: Vec<DeviceState> = app
             .entries
             .iter()
@@ -796,19 +989,46 @@ fn handle_menu(hwnd: HWND) {
                 }),
             })
             .collect();
-        let cached = app.store.ordered_devices();
+        let cached = app.store.ordered_devices_with(
+            &states
+                .iter()
+                .filter(|s| !s.offline())
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+        );
         let model = ui::MenuModel {
             devices: &states,
             cached: &cached,
             anchor: app.anchor,
             interval: app.interval_minutes,
+            max_shown: app.max_shown,
+            gauge: app.gauge,
             autostart: settings::autostart_enabled(),
         };
         let anchor_rect = widget::screen_rect().map(|(l, t, r, _)| (l + (r - l) / 2 - 150, t));
-        let action = ui::show_menu(hwnd, &model, anchor_rect, &mut app.store);
+        let mut menu_store = app.store.clone();
+        let action = ui::show_menu(&model, anchor_rect, &mut menu_store);
+        let Some(app) = app_mut(hwnd) else { return };
+        app.menu_open = false;
+        for device in &mut app.store.devices {
+            if let Some(updated) = menu_store.device(&device.key) {
+                app.store_dirty |= device.shown != updated.shown || device.icon != updated.icon;
+                device.shown = updated.shown;
+                device.icon = updated.icon;
+            }
+        }
+        // 菜单里改的图标要同步到当前条目，否则要等下一轮轮询才生效
+        for entry in &mut app.entries {
+            if let Some(d) = app.store.device(&entry.key) {
+                entry.icon = d.icon;
+            }
+        }
+        app.sync_input_watch();
+        app.save(false);
+        app.redraw();
         match action {
             ui::Action::None => {}
-            ui::Action::Refresh => app.request_refresh(),
+            ui::Action::Refresh => { PostMessageW(hwnd, WM_FORCE_POLL, 0, 0); }
             ui::Action::ToggleAutostart => {
                 let on = !settings::autostart_enabled();
                 settings::set_autostart(on);
@@ -816,11 +1036,24 @@ fn handle_menu(hwnd: HWND) {
             ui::Action::SetAnchor(a) => {
                 app.anchor = a;
                 widget::set_anchor(a);
-                app.save();
+                app.save(false);
             }
             ui::Action::SetInterval(m) => {
                 app.interval_minutes = m;
-                app.save();
+                app.save(false);
+            }
+            ui::Action::SetMaxShown(n) => {
+                app.max_shown = n.min(ui::MAX_SHOWN_LIMIT);
+                app.save(false);
+                app.redraw();
+            }
+            ui::Action::SetGauge(g) => {
+                app.gauge = g;
+                widget::set_gauge(g);
+                app.save(false);
+            }
+            ui::Action::SetIcon(_, _) => {
+                // 图标已在 show_menu 内部写入并重画，这里只需保留同步结果
             }
             ui::Action::ToggleDevice(_) => {
                 // 已在 show_menu 内部处理并重画
@@ -848,7 +1081,7 @@ fn attach_console() -> Option<std::fs::File> {
         if !std_out.is_null() && std_out != INVALID_HANDLE_VALUE {
             let kind = GetFileType(std_out);
             if kind == FILE_TYPE_PIPE || kind == FILE_TYPE_DISK {
-                return Some(std::fs::File::from_raw_handle(std_out as *mut c_void));
+                return Some(std::fs::File::from_raw_handle(std_out));
             }
         }
         if windows_sys::Win32::System::Console::AttachConsole(u32::MAX) == 0 {
@@ -867,7 +1100,7 @@ fn attach_console() -> Option<std::fs::File> {
         if h == INVALID_HANDLE_VALUE {
             None
         } else {
-            Some(std::fs::File::from_raw_handle(h as *mut c_void))
+            Some(std::fs::File::from_raw_handle(h))
         }
     }
 }
@@ -897,7 +1130,9 @@ fn list_to_console() {
     let mut out = attach_console();
     let plugins = plugins::all();
     let config = PluginConfig::default();
-    let states = devices::poll_all(&plugins, &config, &[]);
+    let mut states = devices::poll_all(&plugins, &config, &[]);
+    let fallbacks = fallback::all();
+    states.extend(devices::poll_fallbacks(&fallbacks, &plugins, &states));
     if states.is_empty() {
         write_line(&mut out, "未找到匹配的无线设备。");
         return;
@@ -952,6 +1187,121 @@ fn dump_to_console() {
     }
 }
 
+/// `--bt`：打印系统里的蓝牙设备节点（排错 / 加新设备用）。
+///
+/// Windows 只在「已经读到过电量」的设备上放 `DEVPKEY_Bluetooth_Battery`，
+/// 这里一并打出连接状态和 Class of Device，方便判断是哪一步没对上。
+fn bt_to_console() {
+    let mut out = attach_console();
+    let started = Instant::now();
+    let nodes = bt::scan();
+    let cost = started.elapsed();
+    write_line(
+        &mut out,
+        &format!(
+            "枚举到 {} 个蓝牙设备节点，耗时 {:.1} ms",
+            nodes.len(),
+            cost.as_secs_f64() * 1000.0
+        ),
+    );
+    if nodes.is_empty() {
+        write_line(&mut out, "未找到蓝牙设备节点。");
+        return;
+    }
+    for n in nodes {
+        let battery = match n.battery {
+            Some(p) => format!("{}%", p),
+            None => "-".to_string(),
+        };
+        let connected = match n.connected {
+            Some(true) => "已连接",
+            Some(false) => "未连接",
+            None => "-",
+        };
+        let class = match n.class {
+            Some(c) => format!(
+                "0x{:06X}（大类 0x{:02X} 小类 0x{:02X}）",
+                c,
+                (c >> 8) & 0x1F,
+                (c >> 2) & 0x3F
+            ),
+            None => "-".to_string(),
+        };
+        let kind = bt::kind_for(&n.name, n.class);
+        let form = plugin::form_of(kind, &n.name, plugin::Link::Bluetooth);
+        write_line(
+            &mut out,
+            &format!(
+                "{}  {}  {}\n    电量 {}   {}   类别 {}   图标 {}   问题 {}",
+                if n.is_main { "主设备" } else { "服务节点" },
+                n.container,
+                n.name,
+                battery,
+                connected,
+                class,
+                form.label(),
+                if n.problem { "是" } else { "否" }
+            ),
+        );
+    }
+}
+
+/// `--bt-online`：只打印**已连接**的蓝牙设备，即 5 秒快探测实际会返回的内容。
+///
+/// 用来确认「连接后能不能出现」「断开后会不会消失」——
+/// 系统里 `DEVPKEY_Device_IsConnected` 为真才会出现在这里。
+fn bt_online_to_console() {
+    let mut out = attach_console();
+    let started = Instant::now();
+    let devices = bt::BluetoothDevices.poll_online();
+    let cost = started.elapsed();
+    write_line(
+        &mut out,
+        &format!(
+            "已连接蓝牙设备 {} 台，耗时 {:.1} ms",
+            devices.len(),
+            cost.as_secs_f64() * 1000.0
+        ),
+    );
+    for d in devices {
+        let pct = match d.percent() {
+            Some(p) => format!("{}%", p),
+            None => "未读到".to_string(),
+        };
+        write_line(
+            &mut out,
+            &format!("  {}  [{}]  {}", d.name, kind_label(d.kind), pct),
+        );
+    }
+}
+
+/// `--std`：逐个 HID 集合试读标准电量字段（0x06:0x20 / 0x85:0x65 / 0x85:0x66）。
+///
+/// 用来确认「设备到底有没有按 HID 规范上报电量」——有值就说明不用写厂商驱动。
+fn std_to_console() {
+    let mut out = attach_console();
+    for c in hid::enumerate() {
+        if c.usage_page == 0x01 {
+            continue;
+        }
+        let pct = hid::standard_battery(&c);
+        let line = format!(
+            "{:04X}:{:04X}  page 0x{:04X} usage 0x{:02X}  特征 {} 输入 {}  标准电量 {}",
+            c.vid,
+            c.pid,
+            c.usage_page,
+            c.usage,
+            c.feat_len,
+            c.in_len,
+            match pct {
+                Some(p) => format!("{}%", p),
+                None => "无".to_string(),
+            }
+        );
+        write_line(&mut out, &line);
+    }
+}
+
 /// `--raw`：打印每台设备的原始应答帧，用来核对电量字段偏移。
 fn raw_to_console() {
     let mut out = attach_console();
@@ -982,11 +1332,11 @@ fn hex(data: &[u8]) -> String {
 fn quit_running() {
     unsafe {
         let name = wide("WirelessMonitorWnd");
-        let w = FindWindowW(name.as_ptr(), std::ptr::null());
+        let w = FindWindowExW(HWND_MESSAGE, std::ptr::null_mut(), name.as_ptr(), std::ptr::null());
         if !w.is_null() {
             PostMessageW(w, WM_CLOSE, 0, 0);
             for _ in 0..50 {
-                if FindWindowW(name.as_ptr(), std::ptr::null()).is_null() {
+                if FindWindowExW(HWND_MESSAGE, std::ptr::null_mut(), name.as_ptr(), std::ptr::null()).is_null() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));

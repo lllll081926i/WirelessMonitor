@@ -1,0 +1,355 @@
+{
+ "families": {
+  "vgn-y2": {
+   "js_class": "da",
+   "report_id": 8,
+   "channel": "output",
+   "frame_len": 16,
+   "crc": "ea",
+   "battery": {
+    "cmd": 4,
+    "online_cmd": 3,
+    "field": "resp[5]",
+    "charging": "resp[6]==1",
+    "voltage": "resp[7]<<8|resp[8]"
+   },
+   "light": {
+    "type": "flash",
+    "offset": 160,
+    "len": 7,
+    "layout": [
+     "mode",
+     "r",
+     "g",
+     "b",
+     "speed",
+     "brightness",
+     "crc"
+    ],
+    "enable_offset": 167
+   },
+   "module": "proto_ea"
+  },
+  "vgn-f1-pm": {
+   "js_class": "da",
+   "report_id": 8,
+   "channel": "output",
+   "frame_len": 16,
+   "crc": "ea",
+   "battery": {
+    "cmd": 4,
+    "online_cmd": 3,
+    "field": "resp[5]"
+   },
+   "light": {
+    "type": "flash",
+    "offset": 160,
+    "len": 7
+   },
+   "module": "proto_ea"
+  },
+  "vgn-king": {
+   "js_class": "Zd",
+   "report_id": 32,
+   "channel": "output",
+   "frame_len": 63,
+   "crc": "none",
+   "battery": {
+    "cmd": 8,
+    "field": "payload[9]"
+   },
+   "light": {
+    "type": "dongle_only"
+   },
+   "module": "proto_fangge"
+  },
+  "vgn-kc2": {
+   "js_class": "fr",
+   "report_id": 179,
+   "report_id_alt": 181,
+   "channel": "output",
+   "frame_len": 32,
+   "crc": "none",
+   "battery": {
+    "cmd": 6,
+    "field": "127&t[19]"
+   },
+   "light": {
+    "type": "dongle_only"
+   },
+   "module": "proto_kc2"
+  },
+  "vgn-ldMs": {
+   "js_class": "Wr",
+   "report_id": 160,
+   "channel": "output",
+   "frame_len": 32,
+   "crc": "none",
+   "battery": {
+    "cmd": 2,
+    "sub": 37,
+    "field": "t[2]"
+   },
+   "light": {
+    "type": "dongle_only"
+   },
+   "module": "proto_ldms"
+  },
+  "vgn-ry-mouse": {
+   "js_class": "ng",
+   "report_id": 0,
+   "channel": "feature",
+   "frame_len": 64,
+   "crc": "qmark",
+   "battery": {
+    "cmd": 138,
+    "field": "i[1]"
+   },
+   "module": "proto_jd"
+  },
+  "yongjiaxin": {
+   "js_class": "od",
+   "report_id": 0,
+   "channel": "output",
+   "frame_len": 64,
+   "head": 85,
+   "crc": "none",
+   "battery": {
+    "cmd": 48,
+    "field": "payload[0]"
+   },
+   "light": {
+    "cmd": 33
+   },
+   "module": "proto_jc"
+  },
+  "arbit": {
+   "js_class": "mn",
+   "report_id": 0,
+   "channel": "output",
+   "frame_len": 64,
+   "head": 85,
+   "crc": "mn",
+   "battery": {
+    "cmd": 5,
+    "field": "funcBuf[32]&0x7F"
+   },
+   "light": {
+    "type": "funcBuf",
+    "main": [
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "side": [
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31
+    ]
+   },
+   "module": "proto_mn"
+  },
+  "yjxkeyboard": {
+   "js_class": "Td",
+   "report_id": 240,
+   "channel": "output",
+   "frame_len": 63,
+   "crc": "td",
+   "battery": {
+    "cmd": 48,
+    "field": "data[0]"
+   },
+   "light": {
+    "read_cmd": 19,
+    "write_cmd": 20,
+    "len": 10
+   },
+   "module": "proto_td"
+  },
+  "beiying-wired": {
+   "js_class": "io",
+   "report_id": 9,
+   "channel": "feature",
+   "frame_len": 520,
+   "crc": "none",
+   "battery": {
+    "frame": [
+     135,
+     0,
+     0,
+     1,
+     0,
+     2,
+     0
+    ],
+    "field": "feature byte8"
+   },
+   "light": {
+    "type": "profile_page",
+    "page": 512,
+    "mode": [
+     10
+    ],
+    "luminance": "57+2*mode-1",
+    "speed_chroma": "57+2*mode",
+    "custom_flag": 9,
+    "direction": 6
+   },
+   "module": "proto_beiying"
+  },
+  "beiying-dongle": {
+   "js_class": "co",
+   "report_id": 19,
+   "channel": "output",
+   "frame_len": 19,
+   "crc": "co",
+   "battery": {
+    "frame": [
+     74,
+     1,
+     0,
+     0,
+     0
+    ],
+    "field": "resp[4]"
+   },
+   "light": {
+    "type": "profile_page",
+    "page": 512,
+    "mode": [
+     10
+    ],
+    "luminance": "83+2*mode-1",
+    "speed_chroma": "83+2*mode",
+    "chunk": 14
+   },
+   "module": "proto_beiying"
+  },
+  "weisheng": {
+   "js_class": "Wc",
+   "report_id": 4,
+   "channel": "feature",
+   "frame_len": 520,
+   "crc": "qmark",
+   "battery": {
+    "cmd": 26,
+    "field": "data[7]"
+   },
+   "light": {
+    "type": "function_block",
+    "mode": 1,
+    "luminance": 2,
+    "speed": 3,
+    "direction": 4,
+    "chroma": 5,
+    "rgb": [
+     6,
+     7,
+     8
+    ],
+    "enable_inverted": 28,
+    "side": [
+     26,
+     29,
+     30,
+     31,
+     32
+    ]
+   },
+   "module": "proto_ws"
+  },
+  "rongyuan": {
+   "js_class": "uc",
+   "report_id": 0,
+   "channel": "feature",
+   "frame_len": 64,
+   "crc": "qmark",
+   "battery": {
+    "cmd": 130,
+    "field": "resp[1]"
+   },
+   "light": {
+    "main_cmd": 7,
+    "side_cmd": 8,
+    "layout": [
+     "cmd",
+     "mode",
+     "speedByte",
+     "luminance",
+     "chromaFlag",
+     "r",
+     "g",
+     "b",
+     "crc"
+    ]
+   },
+   "custom": {
+    "cmd": 12,
+    "read_cmd": 140,
+    "chunks": [
+     56,
+     56,
+     56,
+     56,
+     56,
+     56,
+     42
+    ]
+   },
+   "module": "proto_kb_ry"
+  },
+  "flash75": {
+   "js_class": "Tl",
+   "sdk": "sparklink",
+   "battery": {
+    "sdk": "getBatteryStatus"
+   },
+   "module": "sparklink"
+  },
+  "flashextreme": {
+   "js_class": "wl",
+   "sdk": "sparklink",
+   "battery": {
+    "sdk": "getBatteryStatus"
+   },
+   "module": "sparklink"
+  },
+  "bykeyboard": {
+   "js_class": "So",
+   "sdk": "bytech",
+   "battery": {
+    "sdk": "getBatteryStatus"
+   },
+   "module": "bytech"
+  },
+  "vgn-byMs": {
+   "js_class": "hg",
+   "sdk": "bytech",
+   "report_id": 8,
+   "battery": {
+    "cmd": 130,
+    "sub": 15,
+    "field": "c[2]&0x7F"
+   },
+   "module": "bytech"
+  }
+ },
+ "crc_algorithms": {
+  "ea": "(85 - (sum(frame[0:15]) & 0xFF) - report_id) & 0xFF  -> frame[15]",
+  "qmark": "(255 - (sum(frame) & 0xFF)) & 0xFF",
+  "co": "(report_id + sum(frame_without_last)) & 0xFF -> last byte",
+  "td": "sum(frame[3:]) & 0xFF -> frame[2]",
+  "mn": "sum(frame[4:64]) & 0xFF -> frame[3]"
+ }
+}

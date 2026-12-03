@@ -1,0 +1,24 @@
+=== C3 标准报文（官方 JS 编码器输出，黄金向量）===
+格式：HID 写入字节 = report_id(0x00) + 64 字节帧；下面只显示到校验位为止
+
+BaseInfo query             0020000424
+Heartbeat notify           0021000425
+DongleVersion query        003600043a
+Light query                002700042b
+Light reset                002702042d
+Light write single left    0027010d0200015a0064640480de
+RawReport enable 1         00230105012a
+RawReport enable 0         002301050029
+ChargeSleep query          0024000428
+ReportRate query           002600042a
+ProfileSwitch query        003200050037
+Profile select 2           00320205023b
+
+=== BaseInfo 响应样例 ===
+帧        : 200023112233445566000105001001ea070a0e02005701010000000000000000000023
+校验通过  : true
+载荷      : 112233445566000105001001ea070a0e020057010100000000000000000000
+battery   : 87
+usb       : 1
+frame[21] : 87   ← 与 payload[18] 相同
+frame[22] : 1   ← 与 payload[19] 相同

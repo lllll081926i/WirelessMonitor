@@ -1,0 +1,912 @@
+{
+ "f1": {
+  "1": {
+   "title": "vgn-f1Pro",
+   "product": "VGN F1 Pro",
+   "cover": "mouse-f1ProMaxWHITE",
+   "back": "mouse-f1ProMaxWHITEBack"
+  },
+  "2": {
+   "title": "vgn-f1Pro",
+   "product": "VGN F1 Pro",
+   "cover": "mouse-f1ProMaxBLACK",
+   "back": "mouse-f1ProMaxBLACKBack"
+  },
+  "3": {
+   "title": "vgn-f1ProMax",
+   "product": "VGN F1 Pro Max",
+   "cover": "mouse-f1ProMaxWHITE",
+   "back": "mouse-f1ProMaxWHITEBack"
+  },
+  "4": {
+   "title": "vgn-f1ProMax",
+   "product": "VGN F1 Pro Max",
+   "cover": "mouse-f1ProMaxBLACK",
+   "back": "mouse-f1ProMaxBLACKBack"
+  },
+  "5": {
+   "title": "vgn-f1Moba",
+   "product": "VGN F1 Moba",
+   "cover": "mouse-f1MobaWHITE",
+   "back": "mouse-f1MobaWHITEBack"
+  },
+  "6": {
+   "title": "vgn-f1Moba",
+   "product": "VGN F1 Moba",
+   "cover": "mouse-f1MobaBLACK",
+   "back": "mouse-f1MobaBLACKBack"
+  },
+  "19": {
+   "title": "vgn-f1S",
+   "product": "VGN F1 S",
+   "cover": "mouse-f1WHITE",
+   "back": "mouse-f1WHITEBack"
+  },
+  "20": {
+   "title": "vgn-f1S",
+   "product": "VGN F1 S",
+   "cover": "mouse-f1BLACK",
+   "back": "mouse-f1BLACKBack"
+  },
+  "21": {
+   "title": "vgn-f1S",
+   "product": "VGN F1 S",
+   "cover": "mouse-f1WHITE",
+   "back": "mouse-f1WHITEBack"
+  },
+  "22": {
+   "title": "vgn-f1S",
+   "product": "VGN F1 S",
+   "cover": "mouse-f1BLACK",
+   "back": "mouse-f1BLACKBack"
+  },
+  "23": {
+   "title": "vgn-f1Pro",
+   "product": "VGN F1 Pro",
+   "cover": "mouse-f1ProMaxWHITE",
+   "back": "mouse-f1ProMaxWHITEBack"
+  },
+  "24": {
+   "title": "vgn-f1Pro",
+   "product": "VGN F1 Pro",
+   "cover": "mouse-f1ProMaxBLACK",
+   "back": "mouse-f1ProMaxBLACKBack"
+  },
+  "25": {
+   "title": "vgn-f1ProMax",
+   "product": "VGN F1 Pro Max",
+   "cover": "mouse-f1ProMaxWHITE",
+   "back": "mouse-f1ProMaxWHITEBack"
+  },
+  "26": {
+   "title": "vgn-f1ProMax",
+   "product": "VGN F1 Pro Max",
+   "cover": "mouse-f1ProMaxBLACK",
+   "back": "mouse-f1ProMaxBLACKBack"
+  },
+  "33": {
+   "title": "vgn-f1Moba",
+   "product": "VGN F1 Moba",
+   "cover": "mouse-f1MobaWHITE",
+   "back": "mouse-f1MobaWHITEBack"
+  },
+  "48": {
+   "title": "vgn-f1ProMax",
+   "product": "VGN F1 Pro Max",
+   "cover": "mouse-f1ProMaxTARNISHED",
+   "back": "mouse-f1ProMaxTARNISHEDBack"
+  },
+  "52": {
+   "title": "vgn-f1ProMax",
+   "product": "VGN F1 Pro Max",
+   "cover": "mouse-f1ProMaxCUJOH",
+   "back": "mouse-f1ProMaxCUJOHBack"
+  }
+ },
+ "jm": {
+  "1": {
+   "title": "vgn-f2Ultra+",
+   "product": "VGN F2 Ultra+",
+   "cover": "mouse-f2BLACK",
+   "back": "mouse-f2BLACKBack"
+  },
+  "2": {
+   "title": "vgn-y2Ultra",
+   "product": "VGN Y2 Ultra",
+   "cover": "mouse-y2WHITE",
+   "back": "mouse-y2WHITEBack"
+  },
+  "3": {
+   "title": "vgn-y2Ultra+",
+   "product": "VGN Y2 Ultra+",
+   "cover": "mouse-y2WHITE",
+   "back": "mouse-y2WHITEBack"
+  },
+  "4": {
+   "title": "vgn-y2Pro",
+   "product": "VGN Y2 Pro",
+   "cover": "mouse-y2WHITE",
+   "back": "mouse-y2WHITEBack"
+  },
+  "5": {
+   "title": "vgn-y2Pro+",
+   "product": "VGN Y2 Pro+",
+   "cover": "mouse-y2WHITE",
+   "back": "mouse-y2WHITEBack"
+  },
+  "6": {
+   "title": "vgn-f2Ultra+",
+   "product": "VGN F2 Ultra+",
+   "cover": "mouse-f2WHITE",
+   "back": "mouse-f2WHITEBack"
+  },
+  "7": {
+   "title": "vgn-f2Ultra+",
+   "product": "VGN F2 Ultra+",
+   "cover": "mouse-f2GREEN",
+   "back": "mouse-f2GREENBack"
+  },
+  "8": {
+   "title": "vgn-f2Ultra+",
+   "product": "VGN F2 Ultra+",
+   "cover": "mouse-f2PINK",
+   "back": "mouse-f2PINKBack"
+  },
+  "9": {
+   "title": "vgn-f2ProMax",
+   "product": "VGN F2 Pro Max",
+   "cover": "mouse-f2BLACK",
+   "back": "mouse-f2BLACKBack"
+  },
+  "10": {
+   "title": "vgn-f2ProMax",
+   "product": "VGN F2 Pro Max",
+   "cover": "mouse-f2WHITE",
+   "back": "mouse-f2WHITEBack"
+  },
+  "11": {
+   "title": "vgn-f2ProMax",
+   "product": "VGN F2 Pro Max",
+   "cover": "mouse-f2GREEN",
+   "back": "mouse-f2GREENBack"
+  },
+  "12": {
+   "title": "vgn-f2ProMax",
+   "product": "VGN F2 Pro Max",
+   "cover": "mouse-f2PINK",
+   "back": "mouse-f2PINKBack"
+  },
+  "13": {
+   "title": "vgn-f1SE",
+   "product": "VGN F1 SE",
+   "cover": "mouse-f1SEBLACK",
+   "back": "mouse-f1SEBLACKBack"
+  },
+  "14": {
+   "title": "vgn-f1SE",
+   "product": "VGN F1 SE",
+   "cover": "mouse-f1SEWHITE",
+   "back": "mouse-f1SEWHITEBack"
+  },
+  "15": {
+   "title": "vgn-f1SE",
+   "product": "VGN F1 SE",
+   "cover": "mouse-f1SEROSERED",
+   "back": "mouse-f1SEROSEREDBack"
+  },
+  "16": {
+   "title": "vgn-f1SE",
+   "product": "VGN F1 SE",
+   "cover": "mouse-f1SEBLUE",
+   "back": "mouse-f1SEBLUEBack"
+  },
+  "17": {
+   "title": "vgn-y2Master",
+   "product": "VGN Y2 Master",
+   "cover": "mouse-y2MasterBLACK",
+   "back": "mouse-y2MasterBLACKBack"
+  },
+  "18": {
+   "title": "vgn-y2Master",
+   "product": "VGN Y2 Master",
+   "cover": "mouse-y2MasterWHITE",
+   "back": "mouse-y2MasterWHITEBack"
+  },
+  "19": {
+   "title": "vgn-y2Master",
+   "product": "VGN Y2 Master",
+   "cover": "mouse-y2MasterPINK",
+   "back": "mouse-y2MasterPINKBack"
+  },
+  "20": {
+   "title": "vgn-y2Master",
+   "product": "VGN Y2 Master",
+   "cover": "mouse-y2MasterBLUE",
+   "back": "mouse-y2MasterBLUEBack"
+  },
+  "21": {
+   "title": "vgn-y2Master+",
+   "product": "VGN Y2 Master+",
+   "cover": "mouse-y2MasterBLACK",
+   "back": "mouse-y2MasterBLACKBack"
+  },
+  "22": {
+   "title": "vgn-y2Master+",
+   "product": "VGN Y2 Master+",
+   "cover": "mouse-y2MasterWHITE",
+   "back": "mouse-y2MasterWHITEBack"
+  },
+  "23": {
+   "title": "vgn-y2Master+",
+   "product": "VGN Y2 Master+",
+   "cover": "mouse-y2MasterPINK",
+   "back": "mouse-y2MasterPINKBack"
+  },
+  "24": {
+   "title": "vgn-y2Master+",
+   "product": "VGN Y2 Master+",
+   "cover": "mouse-y2MasterBLUE",
+   "back": "mouse-y2MasterBLUEBack"
+  },
+  "25": {
+   "title": "vgn-y2ProMax",
+   "product": "VGN Y2 Pro Max",
+   "cover": "mouse-y2MasterWHITE",
+   "back": "mouse-y2MasterWHITEBack"
+  },
+  "26": {
+   "title": "vgn-y2ProMax",
+   "product": "VGN Y2 Pro Max",
+   "cover": "mouse-y2MasterPINK",
+   "back": "mouse-y2MasterPINKBack"
+  },
+  "27": {
+   "title": "vgn-y2ProMax",
+   "product": "VGN Y2 Pro Max",
+   "cover": "mouse-y2MasterBLUE",
+   "back": "mouse-y2MasterBLUEBack"
+  },
+  "28": {
+   "title": "vgn-f2Master",
+   "product": "VGN F2 Master",
+   "cover": "mouse-f2MasterBLACK",
+   "back": "mouse-f2MasterBLACKBack"
+  },
+  "29": {
+   "title": "vgn-f2Master",
+   "product": "VGN F2 Master",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "30": {
+   "title": "vgn-f2Master",
+   "product": "VGN F2 Master",
+   "cover": "mouse-f2MasterPINK",
+   "back": "mouse-f2MasterPINKBack"
+  },
+  "31": {
+   "title": "vgn-f2Master",
+   "product": "VGN F2 Master",
+   "cover": "mouse-f2MasterGREEN",
+   "back": "mouse-f2MasterGREEN"
+  },
+  "32": {
+   "title": "vgn-f2Master+",
+   "product": "VGN F2 Master+",
+   "cover": "mouse-f2MasterBLACK",
+   "back": "mouse-f2MasterBLACKBack"
+  },
+  "33": {
+   "title": "vgn-f2Master+",
+   "product": "VGN F2 Master+",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "34": {
+   "title": "vgn-f2Master+",
+   "product": "VGN F2 Master+",
+   "cover": "mouse-f2MasterPINK",
+   "back": "mouse-f2MasterPINKBack"
+  },
+  "35": {
+   "title": "vgn-f2Master+",
+   "product": "VGN F2 Master+",
+   "cover": "mouse-f2MasterGREEN",
+   "back": "mouse-f2MasterGREEN"
+  },
+  "36": {
+   "title": "vgn-f2Master+",
+   "product": "VGN F2 Master",
+   "cover": "mouse-f2MasterMAGENTA",
+   "back": "mouse-f2MasterMAGENTABack"
+  },
+  "37": {
+   "title": "vgn-f2Master",
+   "product": "VGN F2 Master",
+   "cover": "mouse-f2MasterBLACKFAN",
+   "back": "mouse-f2MasterBLACKFANBack"
+  },
+  "38": {
+   "title": "vgn-f2Master+",
+   "product": "VGN F2 Master+",
+   "cover": "mouse-f2MasterMAGENTA",
+   "back": "mouse-f2MasterMAGENTABack"
+  },
+  "39": {
+   "title": "vgn-f2Master+",
+   "product": "VGN F2 Master+",
+   "cover": "mouse-f2MasterBLACKFAN",
+   "back": "mouse-f2MasterBLACKFANBack"
+  },
+  "46": {
+   "title": "vgn-f2Master+",
+   "product": "VGN F2 Master+",
+   "cover": "mouse-f2MasterSUPERCARRED",
+   "back": "mouse-f2MasterSUPERCARREDBack"
+  },
+  "55": {
+   "title": "vgn-y2Master",
+   "product": "VGN Y2 Master",
+   "cover": "mouse-y2MasterORANGE",
+   "back": "mouse-y2MasterORANGEBack"
+  },
+  "56": {
+   "title": "vgn-y2Master+",
+   "product": "VGN Y2 Master+",
+   "cover": "mouse-y2MasterORANGE",
+   "back": "mouse-y2MasterORANGEBack"
+  }
+ },
+ "king": {
+  "0": {
+   "title": "vgn-dfKing",
+   "product": "Dragonfly King",
+   "cover": "mouse-kingSILVER",
+   "back": "mouse-kingSILVERBack"
+  }
+ },
+ "dragonfly3": {
+  "1": {
+   "title": "vgn-df3ProMax",
+   "product": "Dragonfly 3 Pro Max",
+   "cover": "mouse-dragonfly3BLACK",
+   "back": "mouse-dragonfly3BLACKBack"
+  },
+  "2": {
+   "title": "vgn-df3SE",
+   "product": "Dragonfly 3 SE",
+   "cover": "mouse-dragonfly3BLACK",
+   "back": "mouse-dragonfly3BLACKBack"
+  },
+  "3": {
+   "title": "vgn-df3Pro",
+   "product": "Dragonfly 3 Pro",
+   "cover": "mouse-dragonfly3BLACK",
+   "back": "mouse-dragonfly3BLACKBack"
+  },
+  "40": {
+   "title": "vgn-df3Master+",
+   "product": "Dragonfly 3 Master+",
+   "cover": "mouse-dragonfly3BLACK",
+   "back": "mouse-dragonfly3BLACKBack"
+  },
+  "41": {
+   "title": "vgn-df3Master+",
+   "product": "Dragonfly 3 Master+",
+   "cover": "mouse-dragonfly3ROSERED",
+   "back": "mouse-dragonfly3ROSEREDBack"
+  },
+  "42": {
+   "title": "vgn-df3Master+",
+   "product": "Dragonfly 3 Master+",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "43": {
+   "title": "vgn-df3Master",
+   "product": "Dragonfly 3 Master",
+   "cover": "mouse-dragonfly3BLACK",
+   "back": "mouse-dragonfly3BLACKBack"
+  },
+  "44": {
+   "title": "vgn-df3Master",
+   "product": "Dragonfly 3 Master",
+   "cover": "mouse-dragonfly3ROSERED",
+   "back": "mouse-dragonfly3ROSEREDBack"
+  },
+  "45": {
+   "title": "vgn-df3Master",
+   "product": "Dragonfly 3 Master",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "47": {
+   "title": "vgn-df3Master",
+   "product": "Dragonfly 3 Master",
+   "cover": "mouse-dragonfly3ORANGE",
+   "back": "mouse-dragonfly3ORANGEBack"
+  },
+  "48": {
+   "title": "vgn-df3Master+",
+   "product": "Dragonfly 3 Master+",
+   "cover": "mouse-dragonfly3ORANGE",
+   "back": "mouse-dragonfly3ORANGEBack"
+  },
+  "57": {
+   "title": "vgn-df3MasterGT",
+   "product": "Dragonfly 3 MasterGT",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "58": {
+   "title": "vgn-df3MasterGT",
+   "product": "Dragonfly 3 MasterGT",
+   "cover": "mouse-dragonfly3PINK",
+   "back": "mouse-dragonfly3PINKBack"
+  },
+  "59": {
+   "title": "vgn-df3MasterGT",
+   "product": "Dragonfly 3 MasterGT",
+   "cover": "mouse-dragonfly3BLACK",
+   "back": "mouse-dragonfly3BLACKBack"
+  },
+  "60": {
+   "title": "vgn-df3MasterGT",
+   "product": "Dragonfly 3 MasterGT",
+   "cover": "mouse-dragonfly3ORANGE",
+   "back": "mouse-dragonfly3ORANGEBack"
+  },
+  "61": {
+   "title": "vgn-df3MasterGT",
+   "product": "Dragonfly 3 MasterGT",
+   "cover": "mouse-dragonfly3PANDA",
+   "back": "mouse-dragonfly3PANDABack"
+  },
+  "62": {
+   "title": "vgn-df-y2V2MasterGT",
+   "product": "Dragonfly Y2 V2 MasterGT",
+   "cover": "mouse-y2MasterWHITE",
+   "back": "mouse-y2MasterWHITEBack"
+  },
+  "63": {
+   "title": "vgn-df-y2V2MasterGT",
+   "product": "Dragonfly Y2 V2 MasterGT",
+   "cover": "mouse-y2MasterPINK",
+   "back": "mouse-y2MasterPINKBack"
+  },
+  "64": {
+   "title": "vgn-df-f2MasterGT",
+   "product": "Dragonfly F2 MasterGT",
+   "cover": "mouse-f2MasterBLACKFAN",
+   "back": "mouse-f2MasterBLACKFANBack"
+  },
+  "65": {
+   "title": "vgn-df-f2MasterGT",
+   "product": "Dragonfly F2 MasterGT",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "66": {
+   "title": "vgn-df-f2MasterGT",
+   "product": "Dragonfly F2 MasterGT",
+   "cover": "mouse-f2MasterRACINGGREEN",
+   "back": "mouse-f2MasterRACINGGREENBack"
+  },
+  "68": {
+   "title": "vgn-df3MiniSE+",
+   "product": "Dragonfly 3 MINI SE+",
+   "cover": "mouse-dragonfly3MiniSEBLACK",
+   "back": "mouse-dragonfly3MiniSEBLACKBack"
+  },
+  "69": {
+   "title": "vgn-df3MiniSE+",
+   "product": "Dragonfly 3 MINI SE+",
+   "cover": "mouse-dragonfly3MiniSEWHITE",
+   "back": "mouse-dragonfly3MiniSEWHITEBack"
+  },
+  "70": {
+   "title": "vgn-df3MiniSE+",
+   "product": "Dragonfly 3 MINI SE+",
+   "cover": "mouse-dragonfly3MiniSEROSERED",
+   "back": "mouse-dragonfly3MiniSEROSEREDBack"
+  },
+  "71": {
+   "title": "vgn-df-f2Turbo+",
+   "product": "Dragonfly F2 Turbo+",
+   "cover": "mouse-f2MasterBLACKFAN",
+   "back": "mouse-f2MasterBLACKFANBack"
+  },
+  "72": {
+   "title": "vgn-df-f2Turbo+",
+   "product": "Dragonfly F2 Turbo+",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "73": {
+   "title": "vgn-df-f2Turbo+",
+   "product": "Dragonfly F2 Turbo+",
+   "cover": "mouse-f2MasterRACINGGREEN",
+   "back": "mouse-f2MasterRACINGGREENBack"
+  },
+  "74": {
+   "title": "vgn-df-f2Turbo+",
+   "product": "Dragonfly F2 Turbo+",
+   "cover": "mouse-f2MasterRACINGRED",
+   "back": "mouse-f2MasterRACINGREDBack"
+  },
+  "75": {
+   "title": "vgn-df-f2Turbo",
+   "product": "Dragonfly F2 Turbo",
+   "cover": "mouse-f2MasterBLACKFAN",
+   "back": "mouse-f2MasterBLACKFANBack"
+  },
+  "76": {
+   "title": "vgn-df-f2Turbo",
+   "product": "Dragonfly F2 Turbo",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "77": {
+   "title": "vgn-df-f1V2SE+",
+   "product": "Dragonfly F1 V2 SE+",
+   "cover": "mouse-f1V2JiaWHITE",
+   "back": "mouse-f1V2JiaWHITEBack"
+  },
+  "78": {
+   "title": "vgn-df-f1V2SE+",
+   "product": "Dragonfly F1 V2 SE+",
+   "cover": "mouse-f1V2JiaROSERED",
+   "back": "mouse-f1V2JiaROSEREDBack"
+  },
+  "79": {
+   "title": "vgn-df-f1V2SE+",
+   "product": "Dragonfly F1 V2 SE+",
+   "cover": "mouse-f1V2JiaBLACK",
+   "back": "mouse-f1V2JiaBLACKBack"
+  }
+ },
+ "vgn": {
+  "4104": {
+   "title": "vgn-df-y2V2ProMax",
+   "product": "Dragonfly Y2 V2 Pro Max",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "4106": {
+   "title": "vgn-df-y2V2Pro",
+   "product": "Dragonfly Y2 V2 Pro",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "4107": {
+   "title": "vgn-df-y2V2Plus",
+   "product": "Dragonfly Y2 V2 Plus",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "4117": {
+   "title": "vgn-df-f1V2ProMax",
+   "product": "Dragonfly F1 V2 Pro Max",
+   "cover": "mouse-f1V2JiaWHITE",
+   "back": "mouse-f1V2JiaWHITEBack"
+  },
+  "4119": {
+   "title": "vgn-df-f1V2Pro",
+   "product": "Dragonfly F1 V2 Pro",
+   "cover": "mouse-f1V2WHITE",
+   "back": "mouse-f1V2WHITEBack"
+  },
+  "4121": {
+   "title": "vgn-df-f1V2SE",
+   "product": "Dragonfly F1 V2 SE",
+   "cover": "mouse-f1V2WHITE",
+   "back": "mouse-f1V2WHITEBack"
+  },
+  "4131": {
+   "title": "vgn-df3Turbo",
+   "product": "Dragonfly 3 Turbo",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "4132": {
+   "title": "vgn-df3Turbo+",
+   "product": "Dragonfly 3 Turbo+",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "4133": {
+   "title": "vgn-df-f1V5Turbo",
+   "product": "Dragonfly F1 V5 Turbo",
+   "cover": "mouse-f1V5WHITE",
+   "back": "mouse-f1V5WHITEBack"
+  },
+  "4134": {
+   "title": "vgn-df-f1V5Turbo+",
+   "product": "Dragonfly F1 V5 Turbo+",
+   "cover": "mouse-f1V5WHITE",
+   "back": "mouse-f1V5WHITEBack"
+  },
+  "4136": {
+   "title": "vgn-df3Ultra",
+   "product": "Dragonfly 3 Ultra",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "4142": {
+   "title": "vgn-falcon3Extreme",
+   "product": "Falcon 3 Extreme",
+   "cover": "mouse-falcon3BLACK",
+   "back": "mouse-falcon3BLACKBack"
+  },
+  "4143": {
+   "title": "vgn-df-f1V5Ultra",
+   "product": "Dragonfly F1 V5 Ultra",
+   "cover": "mouse-f1V5UltraWHITE",
+   "back": "mouse-f1V5UltraWHITEBack"
+  },
+  "4147": {
+   "title": "vgn-df-f1V2SE+",
+   "product": "Dragonfly F1 V2 SE+",
+   "cover": "mouse-f1V2JiaWHITE",
+   "back": "mouse-f1V2JiaWHITEBack"
+  },
+  "4151": {
+   "title": "vgn-falcon3Extreme+",
+   "product": "Falcon 3 Extreme+",
+   "cover": "mouse-falcon3BLACK",
+   "back": "mouse-falcon3BLACKBack"
+  },
+  "4156": {
+   "title": "vgn-df3MiniTurbo",
+   "product": "Dragonfly 3 MINI Turbo",
+   "cover": "mouse-dragonfly3MiniWHITE",
+   "back": "mouse-dragonfly3MiniWHITEBack"
+  },
+  "4157": {
+   "title": "vgn-df3MiniTurbo+",
+   "product": "Dragonfly 3 MINI Turbo+",
+   "cover": "mouse-dragonfly3MiniWHITE",
+   "back": "mouse-dragonfly3MiniWHITEBack"
+  },
+  "4158": {
+   "title": "vgn-df-f1V2Pro+",
+   "product": "Dragonfly F1 V2 Pro+",
+   "cover": "mouse-f1V2JiaWHITE",
+   "back": "mouse-f1V2JiaWHITEBack"
+  },
+  "4162": {
+   "title": "vgn-df-f1V5AirTurbo",
+   "product": "Dragonfly F1 V5 Air Turbo",
+   "cover": "mouse-f1V5WHITE",
+   "back": "mouse-f1V5WHITEBack"
+  },
+  "4163": {
+   "title": "vgn-df-f1V5AirTurbo+",
+   "product": "Dragonfly F1 V5 Air Turbo+",
+   "cover": "mouse-f1V5WHITE",
+   "back": "mouse-f1V5WHITEBack"
+  },
+  "4165": {
+   "title": "vgn-df3RT+",
+   "product": "Dragonfly 3 RT+",
+   "cover": "mouse-dragonfly3RTWHITE",
+   "back": "mouse-dragonfly3RTWHITEBack"
+  },
+  "4168": {
+   "title": "vgn-df-f2V2Ultra",
+   "product": "Dragonfly F2 V2 Ultra",
+   "cover": "mouse-f1V2WHITE",
+   "back": "mouse-f2v2BLACKBack"
+  },
+  "4179": {
+   "title": "vgn-df-m3SE+",
+   "product": "Dragonfly M3 SE+",
+   "cover": "mouse-dragonflyM3WHITE",
+   "back": "mouse-dragonflyM3WHITEBack"
+  },
+  "4185": {
+   "title": "vgn-df3Plus",
+   "product": "Dragonfly 3 Plus",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "6664": {
+   "title": "vgn-df-y2V2ProMax",
+   "product": "Dragonfly Y2 V2 Pro Max",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "6665": {
+   "title": "vgn-df-y2V2Pro",
+   "product": "Dragonfly Y2 V2 Pro",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "6666": {
+   "title": "vgn-df-y2V2Plus",
+   "product": "Dragonfly Y2 V2 Plus",
+   "cover": "mouse-f2MasterWHITE",
+   "back": "mouse-f2MasterWHITEBack"
+  },
+  "6675": {
+   "title": "vgn-df-f1V2ProMax",
+   "product": "Dragonfly F1 V2 Pro Max",
+   "cover": "mouse-f1V2JiaWHITE",
+   "back": "mouse-f1V2JiaWHITEBack"
+  },
+  "6676": {
+   "title": "vgn-df-f1V2Pro",
+   "product": "Dragonfly F1 V2 Pro",
+   "cover": "mouse-f1V2WHITE",
+   "back": "mouse-f1V2WHITEBack"
+  },
+  "6678": {
+   "title": "vgn-df-f1V2SE",
+   "product": "Dragonfly F1 V2 SE",
+   "cover": "mouse-f1V2WHITE",
+   "back": "mouse-f1V2WHITEBack"
+  },
+  "6688": {
+   "title": "vgn-df3Turbo",
+   "product": "Dragonfly 3 Turbo",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "6689": {
+   "title": "vgn-df3Turbo+",
+   "product": "Dragonfly 3 Turbo+",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "6690": {
+   "title": "vgn-df-f1V5Turbo",
+   "product": "Dragonfly F1 V5 Turbo",
+   "cover": "mouse-f1V5WHITE",
+   "back": "mouse-f1V5WHITEBack"
+  },
+  "6691": {
+   "title": "vgn-df-f1V5Turbo+",
+   "product": "Dragonfly F1 V5 Turbo+",
+   "cover": "mouse-f1V5WHITE",
+   "back": "mouse-f1V5WHITEBack"
+  },
+  "6693": {
+   "title": "vgn-df3Ultra",
+   "product": "Dragonfly 3 Ultra",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "6697": {
+   "title": "vgn-falcon3Extreme+",
+   "product": "Falcon 3 Extreme+",
+   "cover": "mouse-falcon3BLACK",
+   "back": "mouse-falcon3BLACKBack"
+  },
+  "6698": {
+   "title": "vgn-falcon3Extreme",
+   "product": "Falcon 3 Extreme",
+   "cover": "mouse-falcon3BLACK",
+   "back": "mouse-falcon3BLACKBack"
+  },
+  "6699": {
+   "title": "vgn-df-f1V5Ultra",
+   "product": "Dragonfly F1 V5 Ultra",
+   "cover": "mouse-f1V5UltraWHITE",
+   "back": "mouse-f1V5UltraWHITEBack"
+  },
+  "6702": {
+   "title": "vgn-df-f1V2SE+",
+   "product": "Dragonfly F1 V2 SE+",
+   "cover": "mouse-f1V2JiaWHITE",
+   "back": "mouse-f1V2JiaWHITEBack"
+  },
+  "6709": {
+   "title": "vgn-df3MiniTurbo",
+   "product": "Dragonfly 3 MINI Turbo",
+   "cover": "mouse-dragonfly3MiniWHITE",
+   "back": "mouse-dragonfly3MiniWHITEBack"
+  },
+  "6710": {
+   "title": "vgn-df3MiniTurbo+",
+   "product": "Dragonfly 3 MINI Turbo+",
+   "cover": "mouse-dragonfly3MiniWHITE",
+   "back": "mouse-dragonfly3MiniWHITEBack"
+  },
+  "6711": {
+   "title": "vgn-df-f1V2Pro+",
+   "product": "Dragonfly F1 V2 Pro+",
+   "cover": "mouse-f1V2JiaWHITE",
+   "back": "mouse-f1V2JiaWHITEBack"
+  },
+  "6715": {
+   "title": "vgn-df-f1V5AirTurbo",
+   "product": "Dragonfly F1 V5 Air Turbo",
+   "cover": "mouse-f1V5WHITE",
+   "back": "mouse-f1V5WHITEBack"
+  },
+  "6716": {
+   "title": "vgn-df-f1V5AirTurbo+",
+   "product": "Dragonfly F1 V5 Air Turbo+",
+   "cover": "mouse-f1V5WHITE",
+   "back": "mouse-f1V5WHITEBack"
+  },
+  "6718": {
+   "title": "vgn-df3RT+",
+   "product": "Dragonfly 3 RT+",
+   "cover": "mouse-dragonfly3RTWHITE",
+   "back": "mouse-dragonfly3RTWHITEBack"
+  },
+  "6721": {
+   "title": "vgn-df-f2V2Ultra",
+   "product": "Dragonfly F2 V2 Ultra",
+   "cover": "mouse-f1V2WHITE",
+   "back": "mouse-f2v2BLACKBack"
+  },
+  "6724": {
+   "title": "vgn-df-m3SE+",
+   "product": "Dragonfly M3 SE+",
+   "cover": "mouse-dragonflyM3WHITE",
+   "back": "mouse-dragonflyM3WHITEBack"
+  },
+  "6730": {
+   "title": "vgn-df3Plus",
+   "product": "Dragonfly 3 Plus",
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  }
+ },
+ "f1v5": {
+  "1": {
+   "cover": "mouse-f1V5BLACK",
+   "back": "mouse-f1V5BLACKBack"
+  },
+  "2": {
+   "cover": "mouse-f1V5WHITE",
+   "back": "mouse-f1V5WHITEBack"
+  },
+  "3": {
+   "cover": "mouse-f1V5ROSERED",
+   "back": "mouse-f1V5ROSEREDBack"
+  },
+  "4": {
+   "cover": "mouse-f1V5CPRED",
+   "back": "mouse-f1V5CPREDBack"
+  }
+ },
+ "d3turbo": {
+  "5": {
+   "cover": "mouse-dragonfly3BLACK",
+   "back": "mouse-dragonfly3BLACKBack"
+  },
+  "6": {
+   "cover": "mouse-dragonfly3WHITE",
+   "back": "mouse-dragonfly3WHITEBack"
+  },
+  "7": {
+   "cover": "mouse-dragonfly3BLUE",
+   "back": "mouse-dragonfly3BLUEBack"
+  },
+  "8": {
+   "cover": "mouse-dragonfly3PANDA",
+   "back": "mouse-dragonfly3PANDABack"
+  }
+ },
+ "d3MiniTurbo": {
+  "9": {
+   "cover": "mouse-dragonfly3MiniBLACK",
+   "back": "mouse-dragonfly3MiniBLACKBack"
+  },
+  "10": {
+   "cover": "mouse-dragonfly3MiniWHITE",
+   "back": "mouse-dragonfly3MiniWHITEBack"
+  },
+  "11": {
+   "cover": "mouse-dragonfly3MiniHHZS",
+   "back": "mouse-dragonfly3MiniHHZSBack"
+  },
+  "12": {
+   "cover": "mouse-dragonfly3MiniLZZS",
+   "back": "mouse-dragonfly3MiniLZZSBack"
+  }
+ }
+}

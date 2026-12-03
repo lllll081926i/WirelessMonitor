@@ -1,0 +1,131 @@
+[
+ {
+  "family": "vgn-y2/vgn-f1-pm",
+  "report_id": 8,
+  "request": "cmd 3 (DeviceOnLine) -> cmd 4 (BatteryLevel)",
+  "battery_field": "resp[5]",
+  "charging": "resp[6]==1",
+  "voltage": "resp[7]<<8|resp[8]",
+  "proto": "proto_ea"
+ },
+ {
+  "family": "vgn-king",
+  "report_id": 32,
+  "request": "GetUserMouseConfig(8)",
+  "battery_field": "payload[9]",
+  "charging": null,
+  "voltage": null,
+  "proto": "proto_fangge"
+ },
+ {
+  "family": "vgn-kc2",
+  "report_id": 179,
+  "request": "cmd 0x06",
+  "battery_field": "127 & t[19]",
+  "charging": null,
+  "voltage": null,
+  "proto": "proto_kc2"
+ },
+ {
+  "family": "vgn-ldMs",
+  "report_id": 160,
+  "request": "GetDeviceInfo(2) sub 37",
+  "battery_field": "t[2]",
+  "charging": null,
+  "voltage": null,
+  "proto": "proto_ldms"
+ },
+ {
+  "family": "vgn-ry-mouse",
+  "report_id": 0,
+  "request": "GetPowerSupply(138) feature",
+  "battery_field": "i[1]",
+  "charging": null,
+  "voltage": null,
+  "proto": "proto_jd",
+  "proto_note": "proto_jd（未实现，按 docs/04 §4 自行发 feature 138）"
+ },
+ {
+  "family": "vgn-byMs",
+  "report_id": 8,
+  "request": "bull.request(2) / cmd130 sub15",
+  "battery_field": "c[2]&0x7F",
+  "charging": "(c[2]>>7)&1",
+  "voltage": null,
+  "proto": "bytech_sdk",
+  "proto_note": "proto_bytech（未实现，按 docs/04 §9 走 SDK 命令 130/sub 15）"
+ },
+ {
+  "family": "yongjiaxin",
+  "report_id": 0,
+  "request": "0x55 0x30",
+  "battery_field": "payload[0]",
+  "charging": "payload[1]==1 -> wired",
+  "voltage": null,
+  "proto": "proto_jc"
+ },
+ {
+  "family": "arbit",
+  "report_id": 0,
+  "request": "GetFunc(5) 64B funcBuf",
+  "battery_field": "funcBuf[32]&0x7F",
+  "charging": "funcBuf[37]",
+  "voltage": null,
+  "proto": "proto_mn"
+ },
+ {
+  "family": "yjxkeyboard",
+  "report_id": 240,
+  "request": "cmd 0x30",
+  "battery_field": "data[0]",
+  "charging": "data[1]==1",
+  "voltage": null,
+  "proto": "proto_td"
+ },
+ {
+  "family": "beiying-wired",
+  "report_id": 9,
+  "request": "87 00 00 01 00 02 00",
+  "battery_field": "feature byte8",
+  "charging": null,
+  "voltage": null,
+  "proto": "proto_beiying"
+ },
+ {
+  "family": "beiying-dongle",
+  "report_id": 19,
+  "request": "4A 01 + crc",
+  "battery_field": "resp[4]",
+  "charging": null,
+  "voltage": null,
+  "proto": "proto_beiying"
+ },
+ {
+  "family": "weisheng",
+  "report_id": 4,
+  "request": "0,0,26,6,0,0,0",
+  "battery_field": "data[7]",
+  "charging": null,
+  "voltage": null,
+  "proto": "proto_ws"
+ },
+ {
+  "family": "rongyuan",
+  "report_id": 0,
+  "request": "GetBatterLevel(130) feature",
+  "battery_field": "resp[1]",
+  "charging": null,
+  "voltage": null,
+  "proto": "proto_kb_ry"
+ },
+ {
+  "family": "flash75/flashextreme/bykeyboard",
+  "report_id": null,
+  "request": "SDK getBatteryStatus()",
+  "battery_field": "sdk",
+  "charging": "sdk",
+  "voltage": null,
+  "proto": "sparklink/sdk",
+  "proto_note": "sparklink/sdk（未实现，灯效枚举在 SDK 内部）"
+ }
+]

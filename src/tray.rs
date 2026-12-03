@@ -108,7 +108,7 @@ fn render_icon(text: &str, bar_pct: i32, text_color: Rgb, bar_color: Rgb, dim: b
             if bx1 < 0 {
                 break;
             }
-            if bx1 - bx0 + 1 <= s && by1 - by0 + 1 <= text_h {
+            if bx1 - bx0 < s && by1 - by0 < text_h {
                 break;
             }
             fh -= 1;
@@ -250,7 +250,10 @@ impl Tray {
             nid.uID = BUBBLE_ID;
             nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             nid.uCallbackMessage = self.cb_msg;
-            nid.hIcon = crate::tray::fallback_icon();
+            // 用一次性图标，**弹完必须 DestroyIcon** ——
+            // HICON 是 GDI/USER 对象，不释放会一直挂在进程句柄表上。
+            let placeholder = crate::tray::fallback_icon();
+            nid.hIcon = placeholder;
             nid.szTip[0] = '\u{0}' as u16;
             Shell_NotifyIconW(NIM_ADD, &nid);
             nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -264,6 +267,9 @@ impl Tray {
 
             // 气泡已进入系统队列，占位图标可以立即删掉
             Shell_NotifyIconW(NIM_DELETE, &nid);
+            if !placeholder.is_null() {
+                DestroyIcon(placeholder);
+            }
         }
     }
 
@@ -292,7 +298,7 @@ impl Tray {
                 Rgb(30, 190, 90)
             };
             let fg = if self.light { Rgb(0, 0, 0) } else { Rgb(255, 255, 255) };
-            let text_color = if !*charging && pct >= 0 && pct <= LOW_BATTERY {
+            let text_color = if !*charging && (0..=LOW_BATTERY).contains(&pct) {
                 Rgb(240, 50, 60)
             } else {
                 fg
@@ -402,21 +408,7 @@ pub fn select_event() -> u32 {
 
 /// 根据设备名猜类别（原项目的 `GuessKind`，用于没有插件的蓝牙等设备）。
 pub fn guess_kind(name: &str) -> Kind {
-    let n = name.to_lowercase();
-    let has = |s: &str| n.contains(s);
-    if has("mouse") || has("mice") || has("trackball") {
-        return Kind::Mouse;
-    }
-    if has("keyboard") || has("keys") {
-        return Kind::Keyboard;
-    }
-    if has("controller") || has("gamepad") || has("xbox") || has("dualsense") || has("dualshock") {
-        return Kind::Gamepad;
-    }
-    if has("head") || has("buds") || has("pods") || has("ear") || has("audio") {
-        return Kind::Headset;
-    }
-    Kind::Other
+    crate::names::kind_from_name(name).unwrap_or(Kind::Other)
 }
 
 #[allow(dead_code)]

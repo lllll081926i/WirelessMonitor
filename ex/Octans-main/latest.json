@@ -1,0 +1,9 @@
+{
+  "version": "1.2.27",
+  "notes": "v1.2.27：合入社区 PR #37（感谢 @TTTTTony32），修复仁魔 RAWM SA-MH01 2.4G 轮询在完整数据到达前超时的问题，实机验证通过；同步更新仁魔 SA-MH01 与雷柏 VT7 MAX V2 / VT9 MAX V2 为实机已验证（覆盖 83 家品牌，1707 项单测 100% 通过）。",
+  "sha256": "504F15F3FEEEABE0E8D54481E0279C09B95AA00810B9C483B50C6EBDA344741D",
+  "download_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases/download/v1.2.27/Octans-Setup-v1.2.27.exe",
+  "download_global": "https://github.com/s0ng1v/Octans/releases/download/v1.2.27/Octans-Setup-v1.2.27.exe",
+  "page_cn": "https://atomgit.com/gcw_dkdsv0bD/Octans/releases",
+  "page_global": "https://github.com/s0ng1v/Octans/releases/latest"
+}

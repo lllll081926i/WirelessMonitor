@@ -1,0 +1,118 @@
+{
+ "getMsConnectionStatus": {
+  "report_id": 181,
+  "cmd": 3
+ },
+ "getMsVersion": {
+  "report_id": 179,
+  "cmd": 4
+ },
+ "getMsDoneleVersion": {
+  "report_id": 179,
+  "cmd": 4
+ },
+ "getDeviceInfo": {
+  "report_id": 179,
+  "cmd": 6
+ },
+ "setDeviceProfile": {
+  "report_id": 181,
+  "cmd": 14
+ },
+ "deviceRestore": {
+  "report_id": 181,
+  "cmd": 15
+ },
+ "getMsKey": {
+  "report_id": 179,
+  "cmd": 98
+ },
+ "getMsDpiInfo": {
+  "report_id": 179,
+  "cmd": 73
+ },
+ "getMsDpiDynSen": {
+  "report_id": 179,
+  "cmd": 79
+ },
+ "setMsDpiDynSen": {
+  "report_id": 179,
+  "cmd": 78
+ },
+ "setMsDpi": {
+  "report_id": 179,
+  "cmd": null
+ },
+ "setMsCurrentDPI": {
+  "report_id": 179,
+  "cmd": null
+ },
+ "setMsDPIValue": {
+  "report_id": 179,
+  "cmd": null
+ },
+ "setDpiXYValue": {
+  "report_id": 179,
+  "cmd": null
+ },
+ "setMsKeyFunction": {
+  "report_id": 179,
+  "cmd": 82
+ },
+ "setMsMultimedia": {
+  "report_id": 179,
+  "cmd": 82
+ },
+ "setMsShortcutKey": {
+  "report_id": 179,
+  "cmd": 82
+ },
+ "getMagneticMicro": {
+  "report_id": 179,
+  "cmd": 101
+ },
+ "getTactileFeedback": {
+  "report_id": 181,
+  "cmd": 105
+ },
+ "setTriggerPoint": {
+  "report_id": 179,
+  "cmd": null
+ },
+ "setQuickTrigger": {
+  "report_id": 179,
+  "cmd": null
+ },
+ "setTactileFeedback": {
+  "report_id": 181,
+  "cmd": null
+ },
+ "getMsLightOffTime": {
+  "report_id": 181,
+  "cmd": 10
+ },
+ "setMsLightOffTime": {
+  "report_id": 181,
+  "cmd": 10
+ },
+ "setMsReportRate": {
+  "report_id": 181,
+  "cmd": 65
+ },
+ "setMsDebounceTime": {
+  "report_id": 181,
+  "cmd": 67
+ },
+ "setMsDriverPerformance": {
+  "report_id": 181,
+  "cmd": null
+ },
+ "setMsMacro": {
+  "report_id": 179,
+  "cmd": 84
+ },
+ "firmwareUpdate": {
+  "report_id": 179,
+  "cmd": 151
+ }
+}

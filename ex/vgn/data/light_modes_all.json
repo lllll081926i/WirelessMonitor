@@ -1,0 +1,607 @@
+{
+ "rc": [
+  {
+   "value": 1,
+   "key": "cl",
+   "zh": "常亮"
+  },
+  {
+   "value": 2,
+   "key": "hx",
+   "zh": "呼吸"
+  },
+  {
+   "value": 3,
+   "key": "gpxh",
+   "zh": "光谱循环"
+  },
+  {
+   "value": 4,
+   "key": "sbzl",
+   "zh": "随波逐流"
+  },
+  {
+   "value": 5,
+   "key": "bxbh",
+   "zh": "碧波荡漾"
+  },
+  {
+   "value": 6,
+   "key": "fxdd",
+   "zh": "繁星点点"
+  },
+  {
+   "value": 7,
+   "key": "clbx",
+   "zh": "川流不息"
+  },
+  {
+   "value": 8,
+   "key": "rysx",
+   "zh": "如影随行"
+  },
+  {
+   "value": 9,
+   "key": "cldz",
+   "zh": "重峦叠嶂"
+  },
+  {
+   "value": 10,
+   "key": "zxb",
+   "zh": "正弦波"
+  },
+  {
+   "value": 11,
+   "key": "cqyd",
+   "zh": "彩泉涌动"
+  },
+  {
+   "value": 12,
+   "key": "bhqf",
+   "zh": "百花齐放"
+  },
+  {
+   "value": 14,
+   "key": "ysen",
+   "zh": "一石二鸟"
+  },
+  {
+   "value": 15,
+   "key": "fhlz",
+   "zh": "峰回路转"
+  },
+  {
+   "value": 16,
+   "key": "dczh",
+   "zh": "多彩纵横"
+  },
+  {
+   "value": 17,
+   "key": "mtfx",
+   "zh": "漫天飞雪"
+  },
+  {
+   "value": 18,
+   "key": "lxgy",
+   "zh": "流星赶月"
+  },
+  {
+   "value": 19,
+   "key": "txwh",
+   "zh": "踏雪无痕"
+  },
+  {
+   "value": 13,
+   "key": "zdy",
+   "zh": "自定义"
+  },
+  {
+   "value": 0,
+   "key": "close",
+   "zh": "关闭"
+  },
+  {
+   "value": 20,
+   "key": "close",
+   "zh": "关闭"
+  }
+ ],
+ "oc": [
+  {
+   "value": 1,
+   "key": "cl",
+   "zh": "常亮"
+  },
+  {
+   "value": 3,
+   "key": "gpxh",
+   "zh": "光谱循环"
+  },
+  {
+   "value": 4,
+   "key": "sbzl",
+   "zh": "随波逐流"
+  },
+  {
+   "value": 0,
+   "key": "close",
+   "zh": "关闭"
+  }
+ ],
+ "lc": [
+  {
+   "value": 25,
+   "key": "bjxg",
+   "zh": "北极星光"
+  }
+ ],
+ "cc": [
+  {
+   "value": 25,
+   "key": "bjxg",
+   "zh": "北极星光"
+  },
+  {
+   "value": 26,
+   "key": "lgxy",
+   "zh": "流光星影"
+  },
+  {
+   "value": 27,
+   "key": "lxwh",
+   "zh": "落雪无痕"
+  },
+  {
+   "value": 28,
+   "key": "mbsh",
+   "zh": "摩比斯环"
+  },
+  {
+   "value": 29,
+   "key": "yhzf",
+   "zh": "烟花绽放"
+  }
+ ],
+ "Xs": [
+  {
+   "value": 7,
+   "key": "sbzl",
+   "zh": "随波逐流"
+  },
+  {
+   "value": 8,
+   "key": "lxgy",
+   "zh": "流星赶月"
+  },
+  {
+   "value": 14,
+   "key": "bqey",
+   "zh": "不期而遇"
+  },
+  {
+   "value": 9,
+   "key": "xzld",
+   "zh": "旋转雷达"
+  },
+  {
+   "value": 5,
+   "key": "xztj",
+   "zh": "旋转太极"
+  },
+  {
+   "value": 15,
+   "key": "xg",
+   "zh": "星光"
+  },
+  {
+   "value": 11,
+   "key": "gp",
+   "zh": "光谱"
+  },
+  {
+   "value": 6,
+   "key": "gphx",
+   "zh": "光谱呼吸"
+  },
+  {
+   "value": 12,
+   "key": "wbxx",
+   "zh": "微波徐徐"
+  },
+  {
+   "value": 13,
+   "key": "gdy",
+   "zh": "果冻雨"
+  },
+  {
+   "value": 17,
+   "key": "ddl",
+   "zh": "单点亮"
+  },
+  {
+   "value": 18,
+   "key": "szj",
+   "zh": "十字架"
+  },
+  {
+   "value": 20,
+   "key": "csly",
+   "zh": "彩色涟漪"
+  },
+  {
+   "value": 19,
+   "key": "dsly",
+   "zh": "单色涟漪"
+  },
+  {
+   "value": 2,
+   "key": "jt",
+   "zh": "静态"
+  },
+  {
+   "value": 10,
+   "key": "jtbl",
+   "zh": "静态波浪"
+  },
+  {
+   "value": 1,
+   "key": "dshx",
+   "zh": "单色呼吸"
+  },
+  {
+   "value": 4,
+   "key": "lg",
+   "zh": "流光"
+  },
+  {
+   "value": 16,
+   "key": "dsxz",
+   "zh": "单色旋转"
+  },
+  {
+   "value": 3,
+   "key": "dsfc",
+   "zh": "单色风车"
+  },
+  {
+   "value": 0,
+   "key": "zdy",
+   "zh": "自定义"
+  },
+  {
+   "value": 21,
+   "key": "close",
+   "zh": "关闭"
+  }
+ ],
+ "qs": [
+  {
+   "value": 0,
+   "key": "bw",
+   "zh": "波纹"
+  },
+  {
+   "value": 1,
+   "key": "gpxh",
+   "zh": "光谱循环"
+  },
+  {
+   "value": 2,
+   "key": "gp",
+   "zh": "光谱"
+  },
+  {
+   "value": 3,
+   "key": "cl",
+   "zh": "常亮"
+  },
+  {
+   "value": 4,
+   "key": "hx",
+   "zh": "呼吸"
+  },
+  {
+   "value": 5,
+   "key": "close",
+   "zh": "关闭"
+  }
+ ],
+ "Bn": [
+  {
+   "value": 1,
+   "key": "cl",
+   "zh": "常亮"
+  },
+  {
+   "value": 2,
+   "key": "hx",
+   "zh": "呼吸"
+  },
+  {
+   "value": 3,
+   "key": "mhch",
+   "zh": "梦幻彩虹"
+  },
+  {
+   "value": 4,
+   "key": "ycjf",
+   "zh": "一触即发"
+  },
+  {
+   "value": 5,
+   "key": "yzmb",
+   "zh": "雨中漫步"
+  },
+  {
+   "value": 6,
+   "key": "chlp",
+   "zh": "彩虹轮盘"
+  },
+  {
+   "value": 7,
+   "key": "lyks",
+   "zh": "涟漪扩散"
+  },
+  {
+   "value": 8,
+   "key": "fxdd",
+   "zh": "繁星点点"
+  },
+  {
+   "value": 9,
+   "key": "clbx",
+   "zh": "川流不息"
+  },
+  {
+   "value": 10,
+   "key": "sbzl",
+   "zh": "随波逐流"
+  },
+  {
+   "value": 11,
+   "key": "rysx",
+   "zh": "如影随行"
+  },
+  {
+   "value": 12,
+   "key": "zxgb",
+   "zh": "正弦光波"
+  },
+  {
+   "value": 13,
+   "key": "xzfc",
+   "zh": "旋转风车"
+  },
+  {
+   "value": 14,
+   "key": "qcpb",
+   "zh": "七彩瀑布"
+  },
+  {
+   "value": 15,
+   "key": "hkfg",
+   "zh": "花开富贵"
+  },
+  {
+   "value": 19,
+   "key": "zdy",
+   "zh": "自定义"
+  },
+  {
+   "value": 0,
+   "key": "close",
+   "zh": "关闭"
+  }
+ ],
+ "Mn": [
+  {
+   "value": 1,
+   "key": "cl",
+   "zh": "常亮"
+  },
+  {
+   "value": 2,
+   "key": "hx",
+   "zh": "呼吸"
+  },
+  {
+   "value": 3,
+   "key": "mhch",
+   "zh": "梦幻彩虹"
+  },
+  {
+   "value": 4,
+   "key": "ycjf",
+   "zh": "一触即发"
+  },
+  {
+   "value": 5,
+   "key": "yzmb",
+   "zh": "雨中漫步"
+  },
+  {
+   "value": 7,
+   "key": "lyks",
+   "zh": "涟漪扩散"
+  },
+  {
+   "value": 8,
+   "key": "fxdd",
+   "zh": "繁星点点"
+  },
+  {
+   "value": 10,
+   "key": "clbx",
+   "zh": "川流不息"
+  },
+  {
+   "value": 11,
+   "key": "sbzl",
+   "zh": "随波逐流"
+  },
+  {
+   "value": 12,
+   "key": "rysx",
+   "zh": "如影随行"
+  },
+  {
+   "value": 13,
+   "key": "zxgb",
+   "zh": "正弦光波"
+  },
+  {
+   "value": 15,
+   "key": "xzfc",
+   "zh": "旋转风车"
+  },
+  {
+   "value": 16,
+   "key": "qcpb",
+   "zh": "七彩瀑布"
+  },
+  {
+   "value": 17,
+   "key": "hkfg",
+   "zh": "花开富贵"
+  },
+  {
+   "value": 19,
+   "key": "zdy",
+   "zh": "自定义"
+  },
+  {
+   "value": 0,
+   "key": "close",
+   "zh": "关闭"
+  }
+ ],
+ "En": [
+  {
+   "value": 1,
+   "key": "cl",
+   "zh": "常亮"
+  },
+  {
+   "value": 2,
+   "key": "hx",
+   "zh": "呼吸"
+  },
+  {
+   "value": 3,
+   "key": "nh",
+   "zh": "霓虹"
+  },
+  {
+   "value": 4,
+   "key": "ycjf",
+   "zh": "一触即发"
+  },
+  {
+   "value": 5,
+   "key": "yzmb",
+   "zh": "雨中漫步"
+  },
+  {
+   "value": 7,
+   "key": "lyks",
+   "zh": "涟漪扩散"
+  },
+  {
+   "value": 8,
+   "key": "fxdd",
+   "zh": "繁星点点"
+  },
+  {
+   "value": 9,
+   "key": "txwh",
+   "zh": "踏雪无痕"
+  },
+  {
+   "value": 10,
+   "key": "xyls",
+   "zh": "行云流水"
+  },
+  {
+   "value": 11,
+   "key": "sbzl",
+   "zh": "随波逐流"
+  },
+  {
+   "value": 12,
+   "key": "rysx",
+   "zh": "如影随行"
+  },
+  {
+   "value": 13,
+   "key": "zxgb",
+   "zh": "正弦光波"
+  },
+  {
+   "value": 15,
+   "key": "xzfc",
+   "zh": "旋转风车"
+  },
+  {
+   "value": 16,
+   "key": "qcpb",
+   "zh": "七彩瀑布"
+  },
+  {
+   "value": 17,
+   "key": "hkfg",
+   "zh": "花开富贵"
+  },
+  {
+   "value": 0,
+   "key": "close",
+   "zh": "关闭"
+  }
+ ],
+ "Sd": [
+  {
+   "value": 0,
+   "key": "lg",
+   "zh": "流光"
+  },
+  {
+   "value": 2,
+   "key": "pld",
+   "zh": "霹雳灯"
+  },
+  {
+   "value": 3,
+   "key": "qcpm",
+   "zh": "七彩跑马"
+  },
+  {
+   "value": 4,
+   "key": "dxs",
+   "zh": "单向闪"
+  },
+  {
+   "value": 5,
+   "key": "hx",
+   "zh": "呼吸"
+  },
+  {
+   "value": 6,
+   "key": "jcbl",
+   "zh": "交叉波浪"
+  },
+  {
+   "value": 7,
+   "key": "nh",
+   "zh": "霓虹"
+  },
+  {
+   "value": 8,
+   "key": "gp",
+   "zh": "光谱"
+  },
+  {
+   "value": 9,
+   "key": "jt",
+   "zh": "静态"
+  }
+ ]
+}

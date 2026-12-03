@@ -33,6 +33,8 @@ pub enum Link {
     Receiver24G,
     Wired,
     Bluetooth,
+    /// 走 HID 标准电量字段，具体是接收器还是蓝牙由系统决定，插件不去猜。
+    Hid,
 }
 
 impl Link {
@@ -41,12 +43,140 @@ impl Link {
             Link::Receiver24G => "2.4G 接收器",
             Link::Wired => "USB 有线",
             Link::Bluetooth => "蓝牙",
+            Link::Hid => "HID 标准报表",
+        }
+    }
+}
+
+/// 任务栏图标形状。
+///
+/// 比 `Kind` 更细：同为耳机，头戴式、入耳式、带麦克风的耳麦画法不一样。
+/// 由设备名和连接方式推断（见 [`form_of`]），不额外占存储字段。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Form {
+    Mouse,
+    Keyboard,
+    Gamepad,
+    /// 头戴式耳机（没有麦克风的画法）
+    Headphone,
+    /// 入耳式 / 真无线
+    Earbuds,
+    /// 带麦克风的耳麦
+    HeadsetMic,
+    /// 音箱
+    Speaker,
+    /// 蓝牙设备（类别未知）
+    Bluetooth,
+    /// 其它设备
+    Device,
+}
+
+impl Form {
+    /// 菜单里的排列顺序（也是配置文件里的编码顺序，不要随便调）。
+    pub const ALL: [Form; 9] = [
+        Form::Mouse,
+        Form::Keyboard,
+        Form::Gamepad,
+        Form::Headphone,
+        Form::Earbuds,
+        Form::HeadsetMic,
+        Form::Speaker,
+        Form::Bluetooth,
+        Form::Device,
+    ];
+
+    /// 菜单显示名。
+    pub fn label(self) -> &'static str {
+        match self {
+            Form::Mouse => "鼠标",
+            Form::Keyboard => "键盘",
+            Form::Gamepad => "手柄",
+            Form::Headphone => "头戴耳机",
+            Form::Earbuds => "入耳式 / 真无线",
+            Form::HeadsetMic => "耳麦（带麦克风）",
+            Form::Speaker => "音箱",
+            Form::Bluetooth => "蓝牙设备",
+            Form::Device => "其它设备",
+        }
+    }
+
+    pub fn code(self) -> u8 {
+        match self {
+            Form::Mouse => 0,
+            Form::Keyboard => 1,
+            Form::Gamepad => 2,
+            Form::Headphone => 3,
+            Form::Earbuds => 4,
+            Form::HeadsetMic => 5,
+            Form::Speaker => 6,
+            Form::Bluetooth => 7,
+            Form::Device => 8,
+        }
+    }
+
+    pub fn from_code(v: u8) -> Option<Form> {
+        Form::ALL.get(v as usize).copied()
+    }
+
+    /// 候选字形：先用第一个，字体里没有这个字形（旧版 Windows）就往后退。
+    pub fn glyphs(self) -> &'static [char] {
+        match self {
+            Form::Mouse => &['\u{E962}'],
+            Form::Keyboard => &['\u{E765}'],
+            Form::Gamepad => &['\u{E7FC}'],
+            Form::Headphone => &['\u{ED30}', '\u{E7F6}'],
+            Form::Earbuds => &['\u{F27C}', '\u{E7F6}'],
+            Form::HeadsetMic => &['\u{E95B}', '\u{ED30}', '\u{E7F6}'],
+            Form::Speaker => &['\u{E7F5}', '\u{E8D6}'],
+            Form::Bluetooth => &['\u{E702}', '\u{E772}'],
+            Form::Device => &['\u{E772}'],
+        }
+    }
+
+    /// 菜单等纯文本场合用的前缀。
+    ///
+    /// 不用 emoji：系统菜单对彩色字体的支持不稳定，
+    /// 不同 Windows 版本会渲染成方框或彩色块，与菜单灰底也不协调。
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Form::Mouse => "鼠标",
+            Form::Keyboard => "键盘",
+            Form::Gamepad => "手柄",
+            Form::Headphone => "耳机",
+            Form::Earbuds => "入耳",
+            Form::HeadsetMic => "耳麦",
+            Form::Speaker => "音箱",
+            Form::Bluetooth => "蓝牙",
+            Form::Device => "设备",
+        }
+    }
+}
+
+/// 按名字、类别、连接方式推断图标形状。
+///
+/// 名字里的型号特征最准（`WH-1000XM5`、`FreeBuds Pro`、`JBL Flip`），
+/// 见 [`crate::names`] 的品牌特征表；名字看不出来时再退回类别。
+pub fn form_of(kind: Kind, name: &str, link: Link) -> Form {
+    if let Some(form) = crate::names::form_from_name(name) {
+        return form;
+    }
+    match kind {
+        Kind::Mouse => Form::Mouse,
+        Kind::Keyboard => Form::Keyboard,
+        Kind::Gamepad => Form::Gamepad,
+        Kind::Headset => Form::Headphone,
+        Kind::Other => {
+            if link == Link::Bluetooth {
+                Form::Bluetooth
+            } else {
+                Form::Device
+            }
         }
     }
 }
 
 /// 一次电量查询的结果。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reading {
     /// 0..=100；`None` 表示这次没读到数值。
     pub percent: Option<u8>,

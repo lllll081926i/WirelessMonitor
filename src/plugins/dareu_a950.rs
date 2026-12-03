@@ -1,4 +1,4 @@
-//! 达尔优 A950 无线鼠标（VID 0x260D）。
+//! 达尔优 A950 / A955 无线鼠标（VID 0x260D）。
 //!
 //! 协议来源：[`ex/dareu_a950_re/docs/protocol.md`]，并在真机只读验证过
 //! （[`ex/dareu_a950_re/evidence/readonly-probe.log`]）。
@@ -13,11 +13,14 @@
 //! ```
 //!
 //! 实测应答：`09 04 00 00 00 02 64 00 00 … E2` → 电量 0x64 = 100%，未充电。
+//!
+//! 帧的拼装与解析在 [`crate::proto::compx17`]（纯函数，可离线回放）；
+//! 本文件只负责「认领哪几个集合」与「走哪条通道」。
 
-use std::time::{Duration, Instant};
-
-use crate::hid::{self, HidCollection};
+use crate::hid::HidCollection;
 use crate::plugin::{BatteryPlugin, Kind, Link, Probe, Reading};
+use crate::probe::{self, Exchange, Outcome, Response};
+use crate::proto::{compx17, Reply};
 
 const VID: u16 = 0x260D;
 const PID_24G: u16 = 0x1074;
@@ -27,99 +30,62 @@ const USAGE_PAGE_CMD: u16 = 0xFF02;
 const USAGE_PAGE_RESP: u16 = 0xFF01;
 
 const REPORT_ID: u8 = 0x08;
-const REPORT_LEN: usize = 17;
 const RESP_REPORT_ID: u8 = 0x09;
-const CHECK_BASE: u8 = 0x55;
-
-const CMD_CONNECT: u8 = 0x03;
-const CMD_BATTERY: u8 = 0x04;
 
 pub struct DareuA950;
 
 impl DareuA950 {
     pub const ID: &'static str = "dareu-a950";
 
-    fn cmd_channel<'a>(collections: &'a [HidCollection]) -> Option<&'a HidCollection> {
+    fn cmd_channel(collections: &[HidCollection]) -> Option<&HidCollection> {
         collections
             .iter()
             .find(|c| c.usage_page == USAGE_PAGE_CMD)
             .or_else(|| collections.iter().find(|c| c.usage_page == USAGE_PAGE_RESP))
     }
 
-    fn resp_channel<'a>(collections: &'a [HidCollection]) -> Option<&'a HidCollection> {
+    fn resp_channel(collections: &[HidCollection]) -> Option<&HidCollection> {
         collections
             .iter()
             .find(|c| c.usage_page == USAGE_PAGE_RESP)
             .or_else(|| collections.iter().find(|c| c.usage_page == USAGE_PAGE_CMD))
     }
-}
 
-fn checksum(frame: &[u8]) -> u8 {
-    frame
-        .iter()
-        .take(16)
-        .fold(CHECK_BASE, |acc, b| acc.wrapping_sub(*b))
-}
+    /// 下发一条命令。`on_body` 拿到剥壳校验后的 15 字节 body。
+    fn ask(probe: &Probe<'_>, cmd: u8, timeout_ms: u64, rounds: u32) -> Option<Response> {
+        let tx = DareuA950::cmd_channel(probe.collections)?;
+        let rx = DareuA950::resp_channel(probe.collections)?;
 
-fn build_frame(payload: &[u8]) -> [u8; REPORT_LEN] {
-    let mut frame = [0u8; REPORT_LEN];
-    frame[0] = REPORT_ID;
-    let n = (REPORT_LEN - 2).min(payload.len());
-    frame[1..1 + n].copy_from_slice(&payload[..n]);
-    frame[16] = checksum(&frame);
-    frame
-}
+        let mut ex = Exchange::feature_then_input(tx, rx, timeout_ms);
+        ex.rounds = rounds;
 
-/// 解析上行 input report，返回 15 字节 body（已校验）。
-fn parse_response(raw: &[u8]) -> Option<Vec<u8>> {
-    if raw.len() >= REPORT_LEN && raw[0] == RESP_REPORT_ID {
-        let frame = &raw[..REPORT_LEN];
-        if checksum(frame) == frame[16] {
-            return Some(frame[1..16].to_vec());
-        }
-        return None;
+        Some(probe::transact(
+            &ex,
+            || compx17::build(REPORT_ID, &[cmd]).to_vec(),
+            |raw| match compx17::parse_frame(raw, RESP_REPORT_ID) {
+                // 剥壳成功但命令回显不匹配：不是本次请求的应答
+                Some(body) if body.first() != Some(&cmd) => Reply::Foreign,
+                Some(body) => parse_body(cmd, &body),
+                // 校验失败 / 长度不够：噪声帧
+                None => Reply::Foreign,
+            },
+        ))
     }
-    // 兜底：个别情况下平台剥掉了 report id（15 字节 body + 1 字节校验）
-    if raw.len() >= 16 && checksum(&raw[..16]) == raw[15] && raw[0] != REPORT_ID {
-        return Some(raw[..15].to_vec());
-    }
-    None
 }
 
-/// 下发一帧 payload 并等待应答 body，按 body[0] 匹配命令回显。
-fn transact(
-    tx: &hid::HidDev,
-    rx: &hid::HidDev,
-    payload: &[u8],
-    timeout: Duration,
-    retries: u32,
-) -> Option<Vec<u8>> {
-    let frame = build_frame(payload);
-    let cmd = payload[0];
-    for _ in 0..retries.max(1) {
-        // 丢掉积压的旧应答，避免上一帧串到本次请求
-        while rx.read(0).is_some() {}
-        if !tx.set_feature(&frame) {
-            std::thread::sleep(Duration::from_millis(20));
-            continue;
-        }
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            let remain = deadline.saturating_duration_since(Instant::now());
-            let ms = remain.as_millis().max(1) as u32;
-            match rx.read(ms) {
-                Some(raw) => {
-                    if let Some(body) = parse_response(&raw) {
-                        if body[0] == cmd {
-                            return Some(body);
-                        }
-                    }
-                }
-                None => std::thread::sleep(Duration::from_millis(3)),
-            }
-        }
+/// 把 body 分派给对应的解析器。
+///
+/// 在线位不是电量，用 `Reading::online` 承载，`percent` 保持 `None`，
+/// 这样上层能把「读到了设备但不知道电量」和「读到实时电量」分开。
+fn parse_body(cmd: u8, body: &[u8]) -> Reply {
+    match cmd {
+        compx17::CMD_BATTERY => compx17::parse_battery(body),
+        compx17::CMD_CONNECT => match compx17::parse_online(body) {
+            Some(online) => Reply::Data(Reading::default().online(Some(online))),
+            None => Reply::Foreign,
+        },
+        _ => Reply::Foreign,
     }
-    None
 }
 
 impl BatteryPlugin for DareuA950 {
@@ -136,12 +102,9 @@ impl BatteryPlugin for DareuA950 {
     }
 
     fn matches(&self, collections: &[HidCollection]) -> bool {
-        let vid_ok = collections.iter().any(|c| c.vid == VID);
-        let pid_ok = collections
+        collections
             .iter()
-            .any(|c| c.vid == VID && (c.pid == PID_24G || c.pid == PID_ALT));
-        vid_ok
-            && pid_ok
+            .any(|c| c.vid == VID && (c.pid == PID_24G || c.pid == PID_ALT))
             && collections.iter().any(|c| c.usage_page == USAGE_PAGE_CMD)
             && collections.iter().any(|c| c.usage_page == USAGE_PAGE_RESP)
     }
@@ -155,38 +118,35 @@ impl BatteryPlugin for DareuA950 {
     }
 
     fn poll(&self, probe: &Probe<'_>) -> Option<Reading> {
-        let cmd_coll = DareuA950::cmd_channel(probe.collections)?;
-        let resp_coll = DareuA950::resp_channel(probe.collections)?;
-
-        let tx = hid::HidDev::open_feature_only(cmd_coll)?;
-        let rx = hid::HidDev::open(resp_coll)?;
-
         // 只发一次，不自动重试：休眠时重试也无用，读不到就交给
         // 「用户按一下鼠标就重读」的逻辑（见 input_watch.rs）。
-        let body = transact(&tx, &rx, &[CMD_BATTERY], Duration::from_millis(350), 1)?;
-        if body.len() < 7 || body[1] != 0 {
-            return None;
-        }
-        let percent = body[5].min(100);
-        let charging = body[6] != 0;
+        let battery = DareuA950::ask(probe, compx17::CMD_BATTERY, 350, 1)?;
+        let mut reading = match battery.outcome {
+            Outcome::Data(r) => r,
+            Outcome::Asleep => return Some(Reading::default().online(Some(false))),
+            _ => return None,
+        };
 
         // 命令 0x03 查在线位；只读，无副作用。休眠时鼠标只回缓存电量。
-        let online = transact(&tx, &rx, &[CMD_CONNECT], Duration::from_millis(200), 1)
-            .map(|b| b.len() > 5 && b[5] != 0);
+        let online = DareuA950::ask(probe, compx17::CMD_CONNECT, 200, 1)
+            .and_then(|r| match r.outcome {
+                Outcome::Data(d) => d.online,
+                Outcome::Asleep => Some(false),
+                _ => None,
+            });
 
-        let mut reading = Reading::new(percent).charging(charging).online(online);
         if online == Some(false) {
-            reading = reading.note("设备休眠，按一下鼠标键后自动重读");
+            reading = reading
+                .online(Some(false))
+                .note("设备休眠，按一下鼠标键后自动重读");
+        } else {
+            reading = reading.online(online);
         }
         Some(reading)
     }
 
-    /// `--raw`：只发一条取电量命令，把 15 字节应答 body 打印出来。
+    /// `--raw`：只发一条取电量命令，把原始应答帧打印出来。
     fn debug_raw(&self, probe: &Probe<'_>) -> Option<Vec<u8>> {
-        let cmd_coll = DareuA950::cmd_channel(probe.collections)?;
-        let resp_coll = DareuA950::resp_channel(probe.collections)?;
-        let tx = hid::HidDev::open_feature_only(cmd_coll)?;
-        let rx = hid::HidDev::open(resp_coll)?;
-        transact(&tx, &rx, &[CMD_BATTERY], Duration::from_millis(400), 2)
+        DareuA950::ask(probe, compx17::CMD_BATTERY, 400, 2).and_then(|r| r.raw)
     }
 }

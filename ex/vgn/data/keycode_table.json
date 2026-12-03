@@ -1,0 +1,830 @@
+[
+ {
+  "keyCode": 112,
+  "code": "F1",
+  "key": "F1",
+  "name": "F1",
+  "value": 112,
+  "winValue": 58
+ },
+ {
+  "keyCode": 113,
+  "code": "F2",
+  "key": "F2",
+  "name": "F2",
+  "value": 113,
+  "winValue": 59
+ },
+ {
+  "keyCode": 114,
+  "code": "F3",
+  "key": "F3",
+  "name": "F3",
+  "value": 114,
+  "winValue": 60
+ },
+ {
+  "keyCode": 115,
+  "code": "F4",
+  "key": "F4",
+  "name": "F4",
+  "value": 115,
+  "winValue": 61
+ },
+ {
+  "keyCode": 116,
+  "code": "F5",
+  "key": "F5",
+  "name": "F5",
+  "value": 116,
+  "winValue": 62
+ },
+ {
+  "keyCode": 117,
+  "code": "F6",
+  "key": "F6",
+  "name": "F6",
+  "value": 117,
+  "winValue": 63
+ },
+ {
+  "keyCode": 118,
+  "code": "F7",
+  "key": "F7",
+  "name": "F7",
+  "value": 118,
+  "winValue": 64
+ },
+ {
+  "keyCode": 119,
+  "code": "F8",
+  "key": "F8",
+  "name": "F8",
+  "value": 119,
+  "winValue": 65
+ },
+ {
+  "keyCode": 120,
+  "code": "F9",
+  "key": "F9",
+  "name": "F9",
+  "value": 120,
+  "winValue": 66
+ },
+ {
+  "keyCode": 121,
+  "code": "F10",
+  "key": "F10",
+  "name": "F10",
+  "value": 121,
+  "winValue": 67
+ },
+ {
+  "keyCode": 122,
+  "code": "F11",
+  "key": "F11",
+  "name": "F11",
+  "value": 122,
+  "winValue": 68
+ },
+ {
+  "keyCode": 123,
+  "code": "F12",
+  "key": "F12",
+  "name": "F12",
+  "value": 123,
+  "winValue": 69
+ },
+ {
+  "keyCode": 49,
+  "code": "Digit1",
+  "key": "1",
+  "name": "1!",
+  "value": 49,
+  "winValue": 30
+ },
+ {
+  "keyCode": 50,
+  "code": "Digit2",
+  "key": "2",
+  "name": "2@",
+  "value": 50,
+  "winValue": 31
+ },
+ {
+  "keyCode": 51,
+  "code": "Digit3",
+  "key": "3",
+  "name": "3#",
+  "value": 51,
+  "winValue": 32
+ },
+ {
+  "keyCode": 52,
+  "code": "Digit4",
+  "key": "4",
+  "name": "4$",
+  "value": 52,
+  "winValue": 33
+ },
+ {
+  "keyCode": 53,
+  "code": "Digit5",
+  "key": "5",
+  "name": "5%",
+  "value": 53,
+  "winValue": 34
+ },
+ {
+  "keyCode": 54,
+  "code": "Digit6",
+  "key": "6",
+  "name": "6^",
+  "value": 54,
+  "winValue": 35
+ },
+ {
+  "keyCode": 55,
+  "code": "Digit7",
+  "key": "7",
+  "name": "7&",
+  "value": 55,
+  "winValue": 36
+ },
+ {
+  "keyCode": 56,
+  "code": "Digit8",
+  "key": "8",
+  "name": "8*",
+  "value": 56,
+  "winValue": 37
+ },
+ {
+  "keyCode": 57,
+  "code": "Digit9",
+  "key": "9",
+  "name": "9(",
+  "value": 57,
+  "winValue": 38
+ },
+ {
+  "keyCode": 48,
+  "code": "Digit0",
+  "key": "0",
+  "name": "0)",
+  "value": 48,
+  "winValue": 39
+ },
+ {
+  "keyCode": 65,
+  "code": "KeyA",
+  "key": "A",
+  "name": "A",
+  "value": 65,
+  "winValue": 4
+ },
+ {
+  "keyCode": 66,
+  "code": "KeyB",
+  "key": "B",
+  "name": "B",
+  "value": 66,
+  "winValue": 5
+ },
+ {
+  "keyCode": 67,
+  "code": "KeyC",
+  "key": "C",
+  "name": "C",
+  "value": 67,
+  "winValue": 6
+ },
+ {
+  "keyCode": 68,
+  "code": "KeyD",
+  "key": "D",
+  "name": "D",
+  "value": 68,
+  "winValue": 7
+ },
+ {
+  "keyCode": 69,
+  "code": "KeyE",
+  "key": "E",
+  "name": "E",
+  "value": 69,
+  "winValue": 8
+ },
+ {
+  "keyCode": 70,
+  "code": "KeyF",
+  "key": "F",
+  "name": "F",
+  "value": 70,
+  "winValue": 9
+ },
+ {
+  "keyCode": 71,
+  "code": "KeyG",
+  "key": "G",
+  "name": "G",
+  "value": 71,
+  "winValue": 10
+ },
+ {
+  "keyCode": 72,
+  "code": "KeyH",
+  "key": "H",
+  "name": "H",
+  "value": 72,
+  "winValue": 11
+ },
+ {
+  "keyCode": 73,
+  "code": "KeyI",
+  "key": "I",
+  "name": "I",
+  "value": 73,
+  "winValue": 12
+ },
+ {
+  "keyCode": 74,
+  "code": "KeyJ",
+  "key": "J",
+  "name": "J",
+  "value": 74,
+  "winValue": 13
+ },
+ {
+  "keyCode": 75,
+  "code": "KeyK",
+  "key": "K",
+  "name": "K",
+  "value": 75,
+  "winValue": 14
+ },
+ {
+  "keyCode": 76,
+  "code": "KeyL",
+  "key": "L",
+  "name": "L",
+  "value": 76,
+  "winValue": 15
+ },
+ {
+  "keyCode": 77,
+  "code": "KeyM",
+  "key": "M",
+  "name": "M",
+  "value": 77,
+  "winValue": 16
+ },
+ {
+  "keyCode": 78,
+  "code": "KeyN",
+  "key": "N",
+  "name": "N",
+  "value": 78,
+  "winValue": 17
+ },
+ {
+  "keyCode": 79,
+  "code": "KeyO",
+  "key": "O",
+  "name": "O",
+  "value": 79,
+  "winValue": 18
+ },
+ {
+  "keyCode": 80,
+  "code": "KeyP",
+  "key": "P",
+  "name": "P",
+  "value": 80,
+  "winValue": 19
+ },
+ {
+  "keyCode": 81,
+  "code": "KeyQ",
+  "key": "Q",
+  "name": "Q",
+  "value": 81,
+  "winValue": 20
+ },
+ {
+  "keyCode": 82,
+  "code": "KeyR",
+  "key": "R",
+  "name": "R",
+  "value": 82,
+  "winValue": 21
+ },
+ {
+  "keyCode": 83,
+  "code": "KeyS",
+  "key": "S",
+  "name": "S",
+  "value": 83,
+  "winValue": 22
+ },
+ {
+  "keyCode": 84,
+  "code": "KeyT",
+  "key": "T",
+  "name": "T",
+  "value": 84,
+  "winValue": 23
+ },
+ {
+  "keyCode": 85,
+  "code": "KeyU",
+  "key": "U",
+  "name": "U",
+  "value": 85,
+  "winValue": 24
+ },
+ {
+  "keyCode": 86,
+  "code": "KeyV",
+  "key": "V",
+  "name": "V",
+  "value": 86,
+  "winValue": 25
+ },
+ {
+  "keyCode": 87,
+  "code": "KeyW",
+  "key": "W",
+  "name": "W",
+  "value": 87,
+  "winValue": 26
+ },
+ {
+  "keyCode": 88,
+  "code": "KeyX",
+  "key": "X",
+  "name": "X",
+  "value": 88,
+  "winValue": 27
+ },
+ {
+  "keyCode": 89,
+  "code": "KeyY",
+  "key": "Y",
+  "name": "Y",
+  "value": 89,
+  "winValue": 28
+ },
+ {
+  "keyCode": 90,
+  "code": "KeyZ",
+  "key": "Z",
+  "name": "Z",
+  "value": 90,
+  "winValue": 29
+ },
+ {
+  "keyCode": 192,
+  "code": "Backquote",
+  "key": "`",
+  "name": "`~",
+  "value": 192,
+  "winValue": 53
+ },
+ {
+  "keyCode": 189,
+  "code": "Minus",
+  "key": "-",
+  "name": "-_",
+  "value": 189,
+  "winValue": 45
+ },
+ {
+  "keyCode": 187,
+  "code": "Equal",
+  "key": "=",
+  "name": "=+",
+  "value": 187,
+  "winValue": 46
+ },
+ {
+  "keyCode": 221,
+  "code": "BracketRight"
+ },
+ {
+  "keyCode": 220,
+  "code": "Backslash",
+  "key": "\\\\",
+  "name": "\\\\|",
+  "value": 220,
+  "winValue": 49
+ },
+ {
+  "keyCode": 186,
+  "code": "Semicolon",
+  "key": ";",
+  "name": ";:",
+  "value": 186,
+  "winValue": 51
+ },
+ {
+  "keyCode": 222,
+  "code": "Quote",
+  "key": "'",
+  "name": "'\\",
+  "value": 222,
+  "winValue": 52
+ },
+ {
+  "keyCode": 188,
+  "code": "Comma",
+  "key": ",",
+  "name": ",<",
+  "value": 188,
+  "winValue": 54
+ },
+ {
+  "keyCode": 190,
+  "code": "Period",
+  "key": ".",
+  "name": ".>",
+  "value": 190,
+  "winValue": 55
+ },
+ {
+  "keyCode": 191,
+  "code": "Slash",
+  "key": "/",
+  "name": "/?",
+  "value": 191,
+  "winValue": 56
+ },
+ {
+  "keyCode": 27,
+  "code": "Escape",
+  "key": "Escape",
+  "name": "Esc",
+  "value": 27,
+  "winValue": 41
+ },
+ {
+  "keyCode": 8,
+  "code": "Backspace",
+  "key": "Backspace",
+  "name": "Backspace",
+  "value": 8,
+  "winValue": 42
+ },
+ {
+  "keyCode": 9,
+  "code": "Tab",
+  "key": "Tab",
+  "name": "Tab",
+  "value": 9,
+  "winValue": 43
+ },
+ {
+  "keyCode": 20,
+  "code": "CapsLock",
+  "key": "CapsLock",
+  "name": "Caps Lock",
+  "value": 20,
+  "winValue": 57
+ },
+ {
+  "keyCode": 13,
+  "code": "Enter",
+  "key": "Enter",
+  "name": "Enter",
+  "value": 13,
+  "winValue": 40
+ },
+ {
+  "keyCode": 16,
+  "code": "ShiftLeft",
+  "key": "Shift",
+  "name": "Left Shift",
+  "location": 1,
+  "value": 16,
+  "winValue": 225
+ },
+ {
+  "keyCode": 16,
+  "code": "ShiftRight",
+  "key": "Shift",
+  "name": "Right Shift",
+  "location": 2,
+  "value": 1661,
+  "winValue": 229
+ },
+ {
+  "keyCode": 17,
+  "code": "ControlLeft",
+  "key": "Control",
+  "name": "Left Ctrl",
+  "location": 1,
+  "value": 17,
+  "winValue": 224
+ },
+ {
+  "keyCode": 18,
+  "code": "AltLeft",
+  "key": "Alt",
+  "name": "Left Alt",
+  "location": 1,
+  "value": 18,
+  "winValue": 226
+ },
+ {
+  "keyCode": 91,
+  "code": "MetaLeft",
+  "key": "Meta",
+  "name": "Left Win",
+  "location": 1,
+  "value": 91,
+  "winValue": 227
+ },
+ {
+  "keyCode": 32,
+  "code": "Space",
+  "key": " ",
+  "name": "Space",
+  "value": 32,
+  "winValue": 44
+ },
+ {
+  "keyCode": 18,
+  "code": "AltRight",
+  "key": "Alt",
+  "name": "Right Alt",
+  "location": 2,
+  "value": 1881,
+  "winValue": 230
+ },
+ {
+  "keyCode": 91,
+  "code": "MetaRight",
+  "key": "Meta",
+  "name": "Right Win",
+  "location": 2,
+  "value": 9119,
+  "winValue": 231
+ },
+ {
+  "keyCode": 93,
+  "code": "ContextMenu",
+  "key": "ContextMenu",
+  "name": "Menu",
+  "value": 93,
+  "winValue": 101
+ },
+ {
+  "keyCode": 17,
+  "code": "ControlRight",
+  "key": "Control",
+  "name": "Right Ctrl",
+  "value": 1771,
+  "winValue": 228
+ },
+ {
+  "keyCode": 44,
+  "code": "PrintScreen",
+  "key": "PrintScreen",
+  "name": "Print Screen",
+  "value": 44,
+  "winValue": 70
+ },
+ {
+  "keyCode": 145,
+  "code": "ScrollLock",
+  "key": "ScrollLock",
+  "name": "Scroll Lock",
+  "value": 145,
+  "winValue": 71
+ },
+ {
+  "keyCode": 19,
+  "code": "Pause",
+  "key": "Pause",
+  "name": "Pause",
+  "value": 19,
+  "winValue": 72
+ },
+ {
+  "keyCode": 45,
+  "code": "Insert",
+  "key": "Insert",
+  "name": "Insert",
+  "value": 45,
+  "winValue": 73
+ },
+ {
+  "keyCode": 46,
+  "code": "Delete",
+  "key": "Delete",
+  "name": "Del",
+  "value": 46,
+  "winValue": 76
+ },
+ {
+  "keyCode": 36,
+  "code": "Home",
+  "key": "Home",
+  "name": "Home",
+  "value": 36,
+  "winValue": 74
+ },
+ {
+  "keyCode": 35,
+  "code": "End",
+  "key": "End",
+  "name": "End",
+  "value": 35,
+  "winValue": 77
+ },
+ {
+  "keyCode": 33,
+  "code": "PageUp",
+  "key": "PageUp",
+  "name": "PgUp",
+  "value": 33,
+  "winValue": 75
+ },
+ {
+  "keyCode": 34,
+  "code": "PageDown",
+  "key": "PageDown",
+  "name": "PgDn",
+  "value": 34,
+  "winValue": 78
+ },
+ {
+  "keyCode": 37,
+  "code": "ArrowLeft",
+  "key": "ArrowLeft",
+  "name": "←",
+  "value": 37,
+  "winValue": 80
+ },
+ {
+  "keyCode": 39,
+  "code": "ArrowRight",
+  "key": "ArrowRight",
+  "name": "→",
+  "value": 39,
+  "winValue": 79
+ },
+ {
+  "keyCode": 38,
+  "code": "ArrowUp",
+  "key": "ArrowUp",
+  "name": "↑",
+  "value": 38,
+  "winValue": 82
+ },
+ {
+  "keyCode": 40,
+  "code": "ArrowDown",
+  "key": "ArrowDown",
+  "name": "↓",
+  "value": 40,
+  "winValue": 81
+ },
+ {
+  "keyCode": 144,
+  "code": "NumLock",
+  "key": "NumLock",
+  "name": "Num Lock",
+  "value": 144,
+  "winValue": 83
+ },
+ {
+  "keyCode": 111,
+  "code": "NumpadDivide",
+  "key": "/",
+  "name": "Num /",
+  "value": 111,
+  "winValue": 84
+ },
+ {
+  "keyCode": 106,
+  "code": "NumpadMultiply",
+  "key": "*",
+  "name": "Num *",
+  "value": 106,
+  "winValue": 85
+ },
+ {
+  "keyCode": 109,
+  "code": "NumpadSubtract",
+  "key": "-",
+  "name": "Num -",
+  "value": 109,
+  "winValue": 86
+ },
+ {
+  "keyCode": 107,
+  "code": "NumpadAdd",
+  "key": "+",
+  "name": "Num +",
+  "value": 107,
+  "winValue": 87
+ },
+ {
+  "keyCode": 110,
+  "code": "NumpadDecimal",
+  "key": ".",
+  "name": "Num .",
+  "value": 110,
+  "winValue": 99
+ },
+ {
+  "keyCode": 13,
+  "code": "NumpadEnter",
+  "key": "Enter",
+  "name": "Num enter",
+  "location": 3,
+  "value": 13,
+  "winValue": 88
+ },
+ {
+  "keyCode": 97,
+  "code": "Numpad1",
+  "key": "1",
+  "name": "Num 1",
+  "value": 97,
+  "winValue": 89
+ },
+ {
+  "keyCode": 98,
+  "code": "Numpad2",
+  "key": "2",
+  "name": "Num 2",
+  "value": 98,
+  "winValue": 90
+ },
+ {
+  "keyCode": 99,
+  "code": "Numpad3",
+  "key": "3",
+  "name": "Num 3",
+  "value": 99,
+  "winValue": 91
+ },
+ {
+  "keyCode": 100,
+  "code": "Numpad4",
+  "key": "4",
+  "name": "Num 4",
+  "value": 100,
+  "winValue": 92
+ },
+ {
+  "keyCode": 101,
+  "code": "Numpad5",
+  "key": "5",
+  "name": "Num 5",
+  "value": 101,
+  "winValue": 93
+ },
+ {
+  "keyCode": 102,
+  "code": "Numpad6",
+  "key": "6",
+  "name": "Num 6",
+  "value": 102,
+  "winValue": 94
+ },
+ {
+  "keyCode": 103,
+  "code": "Numpad7",
+  "key": "7",
+  "name": "Num 7",
+  "value": 103,
+  "winValue": 95
+ },
+ {
+  "keyCode": 104,
+  "code": "Numpad8",
+  "key": "8",
+  "name": "Num 8",
+  "value": 104,
+  "winValue": 96
+ },
+ {
+  "keyCode": 105,
+  "code": "Numpad9",
+  "key": "9",
+  "name": "Num 9",
+  "value": 105,
+  "winValue": 97
+ },
+ {
+  "keyCode": 96,
+  "code": "Numpad0",
+  "key": "0",
+  "name": "Num 0",
+  "value": 96,
+  "winValue": 98
+ }
+]

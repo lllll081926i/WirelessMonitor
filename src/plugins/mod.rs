@@ -4,6 +4,13 @@ pub mod dareu_a950;
 pub mod gamesir_nova;
 pub mod vgn_s99;
 
+/// 插件模板。
+///
+/// **故意不写进 `all()`**，所以永远不会被运行；
+/// 但它在这里声明，因此每次 `cargo build` 都会被编译检查 ——
+/// 公共 API 改了之后模板静默腐烂的问题不会再发生。
+pub mod _template;
+
 use crate::plugin::{BatteryPlugin, PluginOption};
 
 pub use dareu_a950::DareuA950;

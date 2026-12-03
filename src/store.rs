@@ -9,9 +9,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::plugin::Kind;
+use crate::plugin::{Form, Kind};
 
 /// 配置文件名（与 exe 同目录）。
 pub const FILE_NAME: &str = "WirelessMonitor.cfg";
@@ -77,6 +77,10 @@ pub struct CachedDevice {
     pub shown: bool,
     /// 上次成功读取的时间（Unix 秒）。
     pub last_seen: u64,
+    /// 用户手动指定的图标；`None` = 按设备名 / 类别自动判断。
+    pub icon: Option<Form>,
+    /// 上一次轮询时是否在线（真实读到）。菜单用它把刚接上的设备排到最前。
+    pub online: bool,
 }
 
 impl CachedDevice {
@@ -92,6 +96,10 @@ pub struct Store {
     pub h_offset: i32,
     pub v_offset: i32,
     pub interval: u32,
+    /// 任务栏上最多同时显示几台设备。0 或超过 5 都按 5 处理。
+    pub max_shown: u32,
+    /// 电量视觉方案：0 = 文字条，1 = 圆环，2 = 点阵刻度。
+    pub gauge: u32,
     pub devices: Vec<CachedDevice>,
     /// 插件 id → 是否启用（旧字段，保留兼容）。
     pub plugins: BTreeMap<String, bool>,
@@ -105,11 +113,31 @@ impl Default for Store {
             h_offset: DEFAULT_H_OFFSET,
             v_offset: 0,
             interval: 15,
+            max_shown: 5,
+            gauge: 0,
             devices: Vec::new(),
             plugins: BTreeMap::new(),
             path: PathBuf::new(),
         }
     }
+}
+
+/// 程序目录写不进时的退路：`%LOCALAPPDATA%\WirelessMonitor\WirelessMonitor.cfg`。
+///
+/// 装到 `Program Files` 时 exe 同目录对普通用户只读，设置会静默丢失，
+/// 这时改写到用户目录，下次启动优先读回退位置。
+fn fallback_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join("WirelessMonitor").join(FILE_NAME))
+}
+
+fn write_cfg(path: &Path, text: &str) -> bool {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    fs::File::create(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .is_ok()
 }
 
 impl Store {
@@ -126,11 +154,19 @@ impl Store {
 
     pub fn load() -> Store {
         let path = Store::path();
-        let mut store = Store::default();
-        store.path = path.clone();
+        let mut store = Store {
+            path: path.clone(),
+            ..Store::default()
+        };
         let text = match fs::read_to_string(&path) {
             Ok(t) => t,
-            Err(_) => return store,
+            Err(_) => match fallback_path().and_then(|p| fs::read_to_string(&p).ok().map(|t| (p, t))) {
+                Some((p, t)) => {
+                    store.path = p;
+                    t
+                }
+                None => return store,
+            },
         };
         for line in text.lines() {
             let line = line.trim();
@@ -145,6 +181,8 @@ impl Store {
                 "h_offset" => store.h_offset = value.trim().parse().unwrap_or(DEFAULT_H_OFFSET),
                 "v_offset" => store.v_offset = value.trim().parse().unwrap_or(0),
                 "interval" => store.interval = value.trim().parse().unwrap_or(15),
+            "max_shown" => store.max_shown = value.trim().parse().unwrap_or(5),
+                "gauge" => store.gauge = value.trim().parse().unwrap_or(0),
                 "plugin" => {
                     let mut parts = value.split('\t');
                     if let (Some(id), Some(on)) = (parts.next(), parts.next()) {
@@ -164,37 +202,48 @@ impl Store {
         store
     }
 
-    pub fn save(&self) {
+    pub fn save(&mut self) -> bool {
         if self.path.as_os_str().is_empty() {
-            return;
+            return false;
         }
         let mut out = String::new();
         out.push_str("# 无线设备电量 · 本地配置（与程序同目录，可直接编辑）\n");
-        out.push_str(&format!("# 设备字段：插件id\\t名称\\t类别\\t电量\\t充电\\t显示\\t最后读取时间\n"));
+        out.push_str("# 设备字段：插件id\\t名称\\t类别\\t电量\\t充电\\t显示\\t最后读取时间\\t图标（- = 自动）\\t在线\n");
         out.push_str(&format!("anchor={}\n", self.anchor));
         out.push_str(&format!("h_offset={}\n", self.h_offset));
         out.push_str(&format!("v_offset={}\n", self.v_offset));
         out.push_str(&format!("interval={}\n", self.interval));
+        out.push_str(&format!("max_shown={}\n", self.max_shown));
+        out.push_str(&format!("gauge={}\n", self.gauge.min(2)));
         for (id, on) in &self.plugins {
             out.push_str(&format!("plugin={}\t{}\n", escape(id), if *on { 1 } else { 0 }));
         }
         for d in &self.devices {
             out.push_str(&format!(
-                "device={}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "device={}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 escape(&d.plugin_id),
                 escape(&d.name),
                 kind_code(d.kind),
                 d.percent.map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
                 if d.charging { 1 } else { 0 },
                 if d.shown { 1 } else { 0 },
-                d.last_seen
+                d.last_seen,
+                d.icon.map(|f| f.code().to_string()).unwrap_or_else(|| "-".into()),
+                if d.online { 1 } else { 0 }
             ));
         }
-        if let Some(dir) = self.path.parent() {
-            let _ = fs::create_dir_all(dir);
+        if write_cfg(&self.path, &out) {
+            return true;
         }
-        if let Ok(mut f) = fs::File::create(&self.path) {
-            let _ = f.write_all(out.as_bytes());
+        // 程序目录不可写（装在 Program Files 下）：退到用户目录
+        let Some(fallback) = fallback_path() else {
+            return false;
+        };
+        if write_cfg(&fallback, &out) {
+            self.path = fallback;
+            true
+        } else {
+            false
         }
     }
 
@@ -213,6 +262,9 @@ impl Store {
     }
 
     /// 记住一次读取结果（新设备会追加进来）。
+    ///
+    /// `online` 表示这台设备此刻是否真的接入（读到电量且在位）。
+    /// 菜单靠它把「刚接上的设备」顶到最上面。
     pub fn remember(
         &mut self,
         plugin_id: &str,
@@ -220,7 +272,8 @@ impl Store {
         kind: Kind,
         percent: Option<u8>,
         charging: bool,
-    ) -> String {
+        online: bool,
+    ) -> bool {
         let key = CachedDevice::make_key(plugin_id, name);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -228,25 +281,34 @@ impl Store {
             .unwrap_or(0);
         match self.devices.iter_mut().find(|d| d.key == key) {
             Some(d) => {
-                if percent.is_some() {
-                    d.percent = percent;
-                }
+                let retained_percent = percent.or(d.percent);
+                let changed = d.percent != retained_percent
+                    || d.charging != charging
+                    || d.kind != kind
+                    || d.online != online;
+                d.percent = retained_percent;
                 d.charging = charging;
                 d.kind = kind;
+                d.online = online;
                 d.last_seen = now;
+                changed
             }
-            None => self.devices.push(CachedDevice {
-                key: key.clone(),
-                plugin_id: plugin_id.to_string(),
-                name: name.to_string(),
-                kind,
-                percent,
-                charging,
-                shown: true,
-                last_seen: now,
-            }),
+            None => {
+                self.devices.push(CachedDevice {
+                    key,
+                    plugin_id: plugin_id.to_string(),
+                    name: name.to_string(),
+                    kind,
+                    percent,
+                    charging,
+                    online,
+                    shown: true,
+                    last_seen: now,
+                    icon: None,
+                });
+                true
+            }
         }
-        key
     }
 
     /// 有缓存的插件 id，最近用过的排在前面。
@@ -260,14 +322,25 @@ impl Store {
                 None => seen.push((d.plugin_id.clone(), d.last_seen)),
             }
         }
-        seen.sort_by(|a, b| b.1.cmp(&a.1));
+        // 按最近使用时间倒序（最近的排前面）
+        seen.sort_by_key(|a| std::cmp::Reverse(a.1));
         seen.into_iter().map(|(id, _)| id).collect()
     }
 
-    /// 缓存设备按「类别优先、同类内按最近使用」排序后的列表。
+    /// 缓存设备排序后的列表：**当前接入的排最前**，再按类别、最近使用。
     ///
-    /// 菜单顺序与任务栏顺序保持一致，避免补读一台设备后列表重排。
+    /// 菜单只有一份列表，靠这里的顺序把「现在的设备」顶到最上面：
+    /// 插上一只手柄它立刻出现在最前，拔掉就沉到后面（不删条目，
+    /// 保留电量与显示开关）。
+    ///
+    /// `online_hint` 是本次轮询真的读到的设备名：优先用它判断，
+    /// 因为它比缓存里的 `online` 新（缓存可能还停在上一轮）。
     pub fn ordered_devices(&self) -> Vec<CachedDevice> {
+        self.ordered_devices_with(&[])
+    }
+
+    /// 同上，但用本次轮询结果作为「当前是否接入」的依据。
+    pub fn ordered_devices_with(&self, online_hint: &[&str]) -> Vec<CachedDevice> {
         let order = self.priority_plugin_ids();
         let mut list = self.devices.clone();
         list.sort_by_key(|d| {
@@ -275,7 +348,10 @@ impl Store {
                 .iter()
                 .position(|id| *id == d.plugin_id)
                 .unwrap_or(usize::MAX);
-            (d.kind.order(), rank, d.name.clone())
+            // 本次读到了就算在线（排在前面）；否则看缓存里的标志
+            let online = online_hint.iter().any(|n| *n == d.name) || d.online;
+            // online 为 true 的排前面（false < true，所以取反）
+            (!online, d.kind.order(), rank, d.name.clone())
         });
         list
     }
@@ -293,6 +369,9 @@ fn parse_device(value: &str) -> Option<CachedDevice> {
     let charging = parts[4].trim() == "1";
     let shown = parts[5].trim() == "1";
     let last_seen = parts[6].trim().parse().unwrap_or(0);
+    let icon = parts.get(7).and_then(|v| v.trim().parse::<u8>().ok()).and_then(Form::from_code);
+    // 旧配置没有第 9 列（在线位）：当作离线，下次轮询会自己刷新
+    let online = parts.get(8).map(|v| v.trim() == "1").unwrap_or(false);
     Some(CachedDevice {
         key: CachedDevice::make_key(&plugin_id, &name),
         plugin_id,
@@ -302,5 +381,7 @@ fn parse_device(value: &str) -> Option<CachedDevice> {
         charging,
         shown,
         last_seen,
+        icon,
+        online,
     })
 }

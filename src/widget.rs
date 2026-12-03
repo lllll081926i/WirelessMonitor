@@ -5,10 +5,11 @@
 //! 不会与 Win11 的隐藏图标面板（`TopLevelWindowForOverflowXamlIsland`）
 //! 这些置顶窗去抢 z-order，展开/收起隐藏图标时也就不会错位或被盖住。
 
-use windows_sys::Win32::Foundation::{GetLastError, HWND, POINT, RECT, SIZE};use windows_sys::Win32::Graphics::Gdi::{
+use windows_sys::Win32::Foundation::{GetLastError, HWND, POINT, RECT, SIZE};
+use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GetDC,
     GetTextExtentPoint32W, ReleaseDC, ScreenToClient, SelectObject, SetBkMode, SetTextColor, TextOutW,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, RGBQUAD,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, RGBQUAD,
 };
 use windows_sys::Win32::UI::Controls::{
     TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTTOOLINFOW, TTF_IDISHWND, TTF_SUBCLASS,
@@ -27,14 +28,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::plugin::Kind;
+use crate::plugin::{Form, Kind};
 
 const CLASS_NAME: &str = "WirelessMonitorWidget";
 
 /// 任务栏上的一个条目。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub kind: Kind,
+    /// 图标形状（耳机还分头戴 / 入耳 / 耳麦）。
+    pub form: Form,
     /// 要显示的百分比；`None` 时显示 `?`。
     pub percent: Option<u8>,
     pub charging: bool,
@@ -83,6 +86,56 @@ impl Anchor {
     }
 }
 
+/// 电量视觉方案。
+///
+/// 三种方案的设备身份与电量信息完全相同，只是呈现方式不同：
+/// * [`GaugeStyle::Text`]：图标 + 百分比文字（最紧凑）；
+/// * [`GaugeStyle::Ring`]：圆环进度弧包住设备图标；
+/// * [`GaugeStyle::Dial`]：12 段放射刻度环包住设备图标。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GaugeStyle {
+    Text,
+    Ring,
+    Dial,
+}
+
+impl GaugeStyle {
+    pub const ALL: [GaugeStyle; 3] = [GaugeStyle::Text, GaugeStyle::Ring, GaugeStyle::Dial];
+
+    pub fn from_u32(v: u32) -> Self {
+        match v {
+            1 => GaugeStyle::Ring,
+            2 => GaugeStyle::Dial,
+            _ => GaugeStyle::Text,
+        }
+    }
+
+    pub fn to_u32(self) -> u32 {
+        match self {
+            GaugeStyle::Text => 0,
+            GaugeStyle::Ring => 1,
+            GaugeStyle::Dial => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GaugeStyle::Text => "文字条",
+            GaugeStyle::Ring => "圆环",
+            GaugeStyle::Dial => "点阵刻度",
+        }
+    }
+
+    /// 每台设备左侧占用方块的边长（dp），0 表示不使用方块。
+    fn box_dp(self) -> i32 {
+        match self {
+            GaugeStyle::Text => 0,
+            GaugeStyle::Ring => gauge::GAUGE_DP,
+            GaugeStyle::Dial => gauge::GAUGE_DP,
+        }
+    }
+}
+
 struct FontObj(*mut core::ffi::c_void);
 
 impl Drop for FontObj {
@@ -97,6 +150,7 @@ impl Drop for FontObj {
 
 struct State {
     wnd: HWND,
+    taskbar: HWND,
     tip: HWND,
     notify: HWND,
     click_msg: u32,
@@ -107,6 +161,8 @@ struct State {
     anchor: Anchor,
     h_offset: i32,
     v_offset: i32,
+    /// 电量视觉方案。
+    gauge: GaugeStyle,
     size: SIZE,
     /// 上一次摆好的屏幕位置与尺寸，没有变化就不动窗口（避免闪烁）。
     last_pos: (i32, i32, i32, i32),
@@ -117,9 +173,68 @@ struct State {
     font_icon: FontObj,
     font_text: FontObj,
     dpi: u32,
+    /// 离屏表面缓存：`(宽, 高, 内存 DC, DIB 位图, 像素指针)`。
+    /// 尺寸不变时重绘直接复用，避免每帧建/删 GDI 对象。
+    surface_cache: (i32, i32, HDC, HBITMAP, *mut core::ffi::c_void),
 }
 
 impl State {
+    /// 取离屏表面，尺寸变化时才重建。
+    ///
+    /// 返回值是 `(内存 DC, DIB 位图, 像素指针)`。
+    /// 调用方只需往像素指针里拷数据，不必管理 GDI 对象生命周期 ——
+    /// 它们由 `State::drop_surface` 在窗口销毁或尺寸变更时释放。
+    fn surface(&mut self, width: i32, height: i32) -> (HDC, HBITMAP, *mut core::ffi::c_void) {
+        let (cw, ch, dc, bmp, bits) = self.surface_cache;
+        if cw == width && ch == height && !dc.is_null() && !bmp.is_null() {
+            return (dc, bmp, bits);
+        }
+        self.drop_surface();
+
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            let mem = CreateCompatibleDC(screen);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            if mem.is_null() {
+                return (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            }
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            };
+            bi.bmiColors = [RGBQUAD::default()];
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if bmp.is_null() {
+                DeleteDC(mem);
+                return (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            }
+            SelectObject(mem, bmp);
+            self.surface_cache = (width, height, mem, bmp, bits);
+            (mem, bmp, bits)
+        }
+    }
+
+    /// 释放缓存的离屏表面。
+    fn drop_surface(&mut self) {
+        let (_, _, dc, bmp, _) = self.surface_cache;
+        unsafe {
+            if !bmp.is_null() {
+                DeleteObject(bmp);
+            }
+            if !dc.is_null() {
+                DeleteDC(dc);
+            }
+        }
+        self.surface_cache = (0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+    }
+
     fn rebuild_fonts(&mut self) {
         let dpi = taskbar_dpi();
         if dpi == self.dpi && !self.font_icon.0.is_null() {
@@ -153,6 +268,25 @@ fn wide(text: &str) -> Vec<u16> {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TaskbarState {
+    pub hwnd: HWND,
+    dpi: u32,
+    bounds: (i32, i32, i32, i32),
+}
+
+pub fn taskbar_state() -> TaskbarState {
+    unsafe {
+        let hwnd = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+        let mut bounds: RECT = std::mem::zeroed();
+        let dpi = if hwnd.is_null() { 0 } else {
+            GetWindowRect(hwnd, &mut bounds);
+            GetDpiForWindow(hwnd)
+        };
+        TaskbarState { hwnd, dpi, bounds: (bounds.left, bounds.top, bounds.right, bounds.bottom) }
+    }
+}
+
 fn taskbar_dpi() -> u32 {
     unsafe {
         let tb = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
@@ -175,8 +309,8 @@ fn px(v: i32, dpi: u32) -> i32 {
     (v * dpi as i32 + 48) / 96
 }
 
-#[derive(Clone, Copy)]
-struct Rgb(u8, u8, u8);
+use crate::canvas::{Canvas, Rgb};
+use crate::gauge::{self, GaugeMasks, Mask};
 
 fn foreground(st: &State) -> Rgb {
     if st.light {
@@ -202,15 +336,40 @@ fn accent_charge(st: &State) -> Rgb {
     }
 }
 
-/// 设备类别图标（Segoe Fluent Icons / Segoe MDL2 Assets 共有码位）。
-fn glyph(kind: Kind) -> char {
-    match kind {
-        Kind::Mouse => '\u{E962}',
-        Kind::Keyboard => '\u{E765}',
-        Kind::Gamepad => '\u{E7FC}',
-        Kind::Headset => '\u{E7F6}',
-        Kind::Other => '\u{E772}',
+/// 取该形状在字体里实际存在的字形。
+///
+/// 入耳式（`F27C`）等码位只有 Windows 11 的 Segoe Fluent Icons 才有，
+/// 旧系统上会渲染成空掩膜，这里逐个候选退回到头戴 / 通用图标。
+/// 环形电量表（圆环 / 点阵刻度）的强调色。
+///
+/// 沿用文字条的数字颜色语义：低电量警示、充电提示、正常前景。
+fn accent_gauge(st: &State, it: &Item) -> Rgb {
+    if it.low {
+        accent_low(st)
+    } else if it.charging {
+        accent_charge(st)
+    } else {
+        foreground(st)
     }
+}
+
+/// 环形电量表的底环颜色：只用前景色的低透明度，自然适配深浅主题。
+fn gauge_track_alpha(st: &State) -> i32 {
+    if st.light {
+        44
+    } else {
+        58
+    }
+}
+
+fn icon_index(st: &State, form: Form) -> usize {
+    for ch in form.glyphs() {
+        let idx = cache_get(&ch.to_string(), &st.font_icon);
+        if cache_at(idx).w > 0 {
+            return idx;
+        }
+    }
+    cache_get("\u{E772}", &st.font_icon)
 }
 
 const BOLT: char = '\u{E945}';
@@ -239,12 +398,6 @@ fn make_font(size_px: i32, weight: i32, faces: &[&str]) -> FontObj {
     FontObj(std::ptr::null_mut())
 }
 
-/// 一张灰度覆盖掩膜（已裁到墨迹边界）。
-struct Mask {
-    w: i32,
-    h: i32,
-    alpha: Vec<u8>,
-}
 
 fn render_mask(text: &str, font: &FontObj) -> Mask {
     unsafe {
@@ -327,49 +480,19 @@ fn render_mask(text: &str, font: &FontObj) -> Mask {
     }
 }
 
-/// 预乘 BGRA 画布。
-struct Canvas {
-    w: i32,
-    h: i32,
-    px: Vec<u32>,
-}
-
-impl Canvas {
-    fn new(w: i32, h: i32) -> Self {
-        Canvas {
-            w,
-            h,
-            px: vec![0u32; (w * h).max(0) as usize],
-        }
-    }
-
-    fn blend(&mut self, x: i32, y: i32, c: Rgb, a: i32) {
-        if x < 0 || y < 0 || x >= self.w || y >= self.h || a <= 0 {
-            return;
-        }
-        let a = a.min(255);
-        let d = self.px[(y * self.w + x) as usize];
-        let inv = 255 - a;
-        let da = ((d >> 24) & 255) as i32;
-        let dr = ((d >> 16) & 255) as i32;
-        let dg = ((d >> 8) & 255) as i32;
-        let db = (d & 255) as i32;
-        let oa = a + da * inv / 255;
-        let orr = c.0 as i32 * a / 255 + dr * inv / 255;
-        let og = c.1 as i32 * a / 255 + dg * inv / 255;
-        let ob = c.2 as i32 * a / 255 + db * inv / 255;
-        self.px[(y * self.w + x) as usize] =
-            ((oa as u32) << 24) | ((orr as u32) << 16) | ((og as u32) << 8) | ob as u32;
-    }
-
-    fn draw(&mut self, m: &Mask, x: i32, y: i32, c: Rgb, alpha: i32) {
-        for j in 0..m.h {
-            for i in 0..m.w {
-                let a = m.alpha[(j * m.w + i) as usize] as i32 * alpha / 255;
-                self.blend(x + i, y + j, c, a);
-            }
-        }
-    }
+/// 不走字体掩膜、直接矢量绘制的图形。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Vector {
+    /// 用字体字形掩膜。
+    None,
+    /// 图标库里的线性图标（鼠标/键盘/手柄/耳机…）。
+    Library,
+    /// 充电中的实心闪电。
+    Bolt,
+    /// 圆环进度弧 + 中心设备图标 + 右下角充电角标。
+    Ring,
+    /// 点阵放射刻度 + 中心设备图标 + 右下角充电角标。
+    Dial,
 }
 
 /// 布局里的一块字形。
@@ -378,13 +501,25 @@ struct Piece {
     color: Rgb,
     alpha: i32,
     gap_after: i32,
-    /// 实心闪电：不走字形掩膜，直接在画布上填多边形。
-    solid_bolt: bool,
-    /// 这一块的宽度（实心闪电用）。
+    /// 这一块怎么画：字体掩膜，还是矢量绘制。
+    vector: Vector,
+    /// 这一块的宽度（矢量绘制用）。
     width: i32,
-    /// 这一块的高度（实心闪电用）。
+    /// 这一块的高度（矢量绘制用）。
     height: i32,
+    /// 图标形状（`Vector::Library` 时有效）。
+    form: Form,
+    /// 这一块的百分比（`Vector::Ring` / `Vector::Dial` 时有效）。
+    /// `None` 表示没读到电量，环不画。
+    percent: Option<u8>,
+    /// 这一块是否在充电（决定是否用缺口 + 角标闪电）。
+    charging: bool,
 }
+
+/// 图标边长（dp）。
+///
+/// 图标库是 24×24 正方形网格，等比缩放到这个边长后居中。
+const ICON_DP: i32 = 15;
 
 /// 充电时代替百分比的实心闪电高度。
 ///
@@ -396,6 +531,16 @@ const BOLT_ASPECT: f32 = 0.62;
 /// 字形掩膜缓存：同一串文字（`100%`、鼠标图标…）只渲染一次。
 ///
 /// 每次重绘都要 5~6 张掩膜，不缓存的话每轮都要建/删 DC 与 DIB。
+///
+/// # 为什么必须有上限
+///
+/// 键是**渲染文本**。文字条样式下 `"100%"`、`"99%"`…会一直往里塞；
+/// 如果将来加了设备名或更多可变文本，这个 `Vec` 会无界增长 ——
+/// 每张掩膜在 150% DPI 下是几十 KB，一旦失控就是几个 MB。
+/// 超过 `MASK_CACHE_MAX` 时整表清空重填：掩膜重建很便宜（纹理只有几个像素），
+/// 而内存无界增长是不可接受的。
+const MASK_CACHE_MAX: usize = 64;
+
 #[derive(Default)]
 struct MaskCache {
     entries: Vec<(String, Mask)>,
@@ -405,6 +550,9 @@ impl MaskCache {
     fn get(&mut self, text: &str, font: &FontObj) -> usize {
         if let Some(i) = self.entries.iter().position(|(k, _)| k == text) {
             return i;
+        }
+        if self.entries.len() >= MASK_CACHE_MAX {
+            self.entries.clear();
         }
         let mask = render_mask(text, font);
         self.entries.push((text.to_string(), mask));
@@ -422,6 +570,84 @@ impl MaskCache {
 
 thread_local! {
     static MASKS: std::cell::RefCell<MaskCache> = std::cell::RefCell::new(MaskCache::default());
+    /// 图标掩膜缓存。图标是纯几何图形，只跟「形状 + 边长」有关，
+    /// 与颜色、主题无关，所以一次光栅化可以反复用。
+    static ICON_MASKS: std::cell::RefCell<Vec<(Form, i32, Mask)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// 圆环 / 点阵刻度的几何缓存。
+    ///
+    /// 一把钥匙是 `(方阵边长, 百分比, 是否充电)`：每台设备每次重绘都要用，
+    /// 但电量 15 分钟才变一次，所以命中率几乎是 100%。
+    static GAUGE_CACHE: std::cell::RefCell<GaugeCache> = std::cell::RefCell::new(GaugeCache::default());
+}
+
+#[derive(Default)]
+struct GaugeCache {
+    entries: Vec<(GaugeStyle, i32, u8, bool, GaugeMasks)>,
+}
+
+/// 环形电量缓存的条目上限。
+///
+/// 每套在 150% DPI 下是 2.5 KB（圆环两面具），80 套约 200 KB。
+/// 电量 15 分钟才变一次，实际只会停在少数几档；
+/// 这个上限只用于防御“频繁插拔导致边长/样式反复变”的极端情况。
+const GAUGE_CACHE_MAX: usize = 80;
+
+impl GaugeCache {
+    fn get(&mut self, style: GaugeStyle, side: i32, percent: u8, charging: bool) -> GaugeMasks {
+        if let Some((_, _, _, _, m)) = self
+            .entries
+            .iter()
+            .find(|(s, z, p, c, _)| *s == style && *z == side && *p == percent && *c == charging)
+        {
+            return m.clone();
+        }
+        // 缓存未命中：交给 gauge 模块光栅化（它只产出灰度掩膜，不管颜色）
+        let masks = match style {
+            GaugeStyle::Ring => gauge::build_ring(side, percent, charging),
+            GaugeStyle::Dial => gauge::build_dial(side, percent),
+            GaugeStyle::Text => GaugeMasks::default(),
+        };
+        if self.entries.len() >= GAUGE_CACHE_MAX {
+            self.entries.clear();
+        }
+        self.entries.push((style, side, percent, charging, masks.clone()));
+        masks
+    }
+}
+
+/// 取一个图标的灰度掩膜（带缓存）。
+///
+/// SDF 光栅化的开销跟像素数成正比，15dp@150% 只有 23×23，
+/// 但徽标每次重绘都算一遗没必要 —— 缓存后重绘只做 alpha 混合。
+fn icon_mask(form: Form, size: i32) -> Mask {
+    ICON_MASKS.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((_, _, m)) = c.iter().find(|(f, s, _)| *f == form && *s == size) {
+            return Mask {
+                w: m.w,
+                h: m.h,
+                alpha: m.alpha.clone(),
+            };
+        }
+        let mut alpha = vec![0u8; (size * size).max(0) as usize];
+        let icon = crate::icons::icon_for(form);
+        crate::icons::rasterize(icon, size, size, |x, y, cover| {
+            alpha[(y * size + x) as usize] = (cover * 255.0) as u8;
+        });
+        let mask = Mask {
+            w: size,
+            h: size,
+            alpha,
+        };
+        let out = Mask {
+            w: mask.w,
+            h: mask.h,
+            alpha: mask.alpha.clone(),
+        };
+        c.push((form, size, mask));
+        out
+    })
 }
 
 /// 取一张字形掩膜（带缓存）。
@@ -448,56 +674,108 @@ fn layout(st: &State, width: &mut i32) -> Vec<Piece> {
     let low_color = accent_low(st);
 
     let mut out: Vec<Piece> = Vec::new();
-    // 没有任何设备要显示时不出占位图标：挂件整体隐藏（见 set_items）
+    // 条目由调用方决定：一台设备都没找到时列表为空，窗口整体隐藏
+    // （见 main.rs 的 redraw，此时改用托盘图标兜底）
     for (i, it) in st.items.iter().enumerate() {
         let a = if it.dim { 120 } else { 255 };
         let color = if it.low { low_color } else { fg };
-        let idx = cache_get(&glyph(it.kind).to_string(), &st.font_icon);
-        let m = cache_at(idx);
-        out.push(Piece {
-            mask_idx: idx,
-            color: fg,
-            alpha: a,
-            gap_after: px(3, dpi),
-            solid_bolt: false,
-            width: m.w,
-            height: m.h,
-        });
+        let last = i + 1 >= st.items.len();
 
-        if it.charging {
-            // 充电中：实心闪电直接代替百分比数字
+        if st.gauge == GaugeStyle::Text {
+            // 文字条：设备图标统一走内置图标库，比字体字形更现代，尺寸/线宽可控
+            let side = px(ICON_DP, dpi);
             out.push(Piece {
                 mask_idx: usize::MAX,
                 color: fg,
                 alpha: a,
-                gap_after: 0,
-                solid_bolt: true,
-                width: (px(BOLT_HEIGHT_DP, dpi) as f32 * BOLT_ASPECT) as i32,
-                height: px(BOLT_HEIGHT_DP, dpi),
+                gap_after: px(4, dpi),
+                vector: Vector::Library,
+                width: side,
+                height: side,
+                form: it.form,
+                percent: it.percent,
+                charging: it.charging,
             });
+
+            if it.charging {
+                // 充电中：实心闪电直接代替百分比数字
+                out.push(Piece {
+                    mask_idx: usize::MAX,
+                    color: fg,
+                    alpha: a,
+                    gap_after: 0,
+                    vector: Vector::Bolt,
+                    width: (px(BOLT_HEIGHT_DP, dpi) as f32 * BOLT_ASPECT) as i32,
+                    height: px(BOLT_HEIGHT_DP, dpi),
+                    form: it.form,
+                    percent: it.percent,
+                    charging: it.charging,
+                });
+            } else {
+                let label = match it.percent {
+                    Some(p) => format!("{}%", p),
+                    None => "?".to_string(),
+                };
+                let idx = cache_get(&label, &st.font_text);
+                let m = cache_at(idx);
+                out.push(Piece {
+                    mask_idx: idx,
+                    color,
+                    alpha: a,
+                    gap_after: 0,
+                    vector: Vector::None,
+                    width: m.w,
+                    height: m.h,
+                    form: it.form,
+                    percent: it.percent,
+                    charging: it.charging,
+                });
+            }
         } else {
-            let label = match it.percent {
-                Some(p) => format!("{}%", p),
-                None => "?".to_string(),
-            };
-            let idx = cache_get(&label, &st.font_text);
-            let m = cache_at(idx);
+            // 圆环 / 点阵：方块本身就是电量刻度，**旁边不再放百分比文字**。
+            //
+            // 工程上少一道像素混合，尺寸上也省下约 20dp；
+            // 读数需要精确值时看鼠标悬停的 tooltip（那里仍然带百分比）。
+            let side = px(st.gauge.box_dp(), dpi);
             out.push(Piece {
-                mask_idx: idx,
-                color,
+                mask_idx: usize::MAX,
+                color: accent_gauge(st, it),
                 alpha: a,
                 gap_after: 0,
-                solid_bolt: false,
-                width: m.w,
-                height: m.h,
+                vector: if st.gauge == GaugeStyle::Ring {
+                    Vector::Ring
+                } else {
+                    Vector::Dial
+                },
+                width: side,
+                height: side,
+                form: it.form,
+                percent: it.percent,
+                charging: it.charging,
             });
+
+            // 唯一的例外：没读到电量时，空白环和 0% 长得一模一样，
+            // 必须给个 `?` 把这两种情况区分开。
+            if it.percent.is_none() {
+                let idx = cache_get("?", &st.font_text);
+                let m = cache_at(idx);
+                out.push(Piece {
+                    mask_idx: idx,
+                    color,
+                    alpha: a,
+                    gap_after: 0,
+                    vector: Vector::None,
+                    width: m.w,
+                    height: m.h,
+                    form: it.form,
+                    percent: it.percent,
+                    charging: it.charging,
+                });
+            }
         }
-        if let Some(last) = out.last_mut() {
-            last.gap_after = if i + 1 < st.items.len() {
-                px(9, dpi)
-            } else {
-                0
-            };
+
+        if let Some(last_piece) = out.last_mut() {
+            last_piece.gap_after = if last { 0 } else { px(9, dpi) };
         }
     }
 
@@ -546,6 +824,79 @@ fn draw_bolt(cv: &mut Canvas, x: i32, y: i32, w: i32, h: i32, color: Rgb, alpha:
             }
             i += 2;
         }
+    }
+}
+
+/// 画一块环形电量表：底环/刻度 + 进度弧 + 中心设备图标 + 充电角标。
+///
+/// `x`/`y` 是这一块的左上角（调用方已按 `(height - p.height) / 2` 垂直居中）。
+fn draw_gauge(cv: &mut Canvas, st: &State, p: &Piece, x: i32, y: i32) {
+    let side = p.width;
+    if side <= 0 {
+        return;
+    }
+    let style = match p.vector {
+        Vector::Ring => GaugeStyle::Ring,
+        Vector::Dial => GaugeStyle::Dial,
+        _ => return,
+    };
+
+    // 没读到电量时只画底环，不画进度弧（不能把 0% 当成真实读数）
+    let pct = p.percent.unwrap_or(0).min(100);
+    let has_reading = p.percent.is_some();
+
+    let masks = GAUGE_CACHE.with(|c| c.borrow_mut().get(style, side, pct, p.charging));
+
+    // 底环 / 未亮刻度：前景色低透明度，自然适配深浅主题
+    let track = foreground(st);
+    let ta = p.alpha * gauge_track_alpha(st) / 255;
+    if let Some(m) = masks.track.as_ref() {
+        cv.draw(m, x, y, track, ta);
+    }
+
+    // 进度弧 / 已亮刻度：按电量着色
+    if has_reading {
+        if let Some(m) = masks.active.as_ref() {
+            cv.draw(m, x, y, p.color, p.alpha);
+        }
+    }
+
+    // 中心设备图标：保证任务栏上仍然能一眼分辨是哪类设备
+    let glyph = px(gauge::gauge_glyph_dp(p.form), st.dpi);
+    let gm = icon_mask(p.form, glyph);
+    cv.draw(
+        &gm,
+        x + (side - glyph) / 2,
+        y + (side - glyph) / 2,
+        p.color,
+        p.alpha,
+    );
+
+    // 充电角标：右下 45° 方向的小圆点 + 实心闪电。
+    //
+    // 圆心落在环内 8.2 处，比环心线略靠里 —— 完全在方块内，不会像压在环线上那样
+    // 把圆环敲掉一大块；底色圆又把环线抠开，读作「徽标压在环上」。
+    if p.charging {
+        let (bcx, bcy) = gauge::badge_center(side);
+        let (bw, bh) = gauge::badge_bolt_size(side);
+        let u = side as f32 / crate::icons::GAUGE_VIEWBOX;
+        let br = ((gauge::BADGE_R * u).round() as i32).max(3);
+        // 先用主题底色抠出一个圆，避免闪电与环线叠在一起看不清
+        let ink = if st.light {
+            Rgb(0xff, 0xff, 0xff)
+        } else {
+            Rgb(0x1a, 0x1a, 0x1a)
+        };
+        cv.fill_circle(x + bcx, y + bcy, br, ink, p.alpha);
+        draw_bolt(
+            cv,
+            x + bcx - bw / 2,
+            y + bcy - bh / 2,
+            bw.max(3),
+            bh.max(3),
+            p.color,
+            p.alpha,
+        );
     }
 }
 
@@ -616,38 +967,41 @@ fn paint() {
 
         let mut x = px(8, st.dpi);
         for p in &pieces {
-            if p.solid_bolt {
-                draw_bolt(&mut cv, x, (height - p.height) / 2, p.width, p.height, p.color, p.alpha);
-                x += p.width + p.gap_after;
-                continue;
+            let top = (height - p.height) / 2;
+            match p.vector {
+                Vector::Bolt => draw_bolt(&mut cv, x, top, p.width, p.height, p.color, p.alpha),
+                Vector::Library => {
+                    let mask = icon_mask(p.form, p.width);
+                    cv.draw(&mask, x, top, p.color, p.alpha);
+                }
+                Vector::Ring | Vector::Dial => {
+                    draw_gauge(&mut cv, st, p, x, top);
+                }
+                Vector::None => {
+                    let mask = cache_at(p.mask_idx);
+                    cv.draw(&mask, x, (height - mask.h) / 2, p.color, p.alpha);
+                }
             }
-            let mask = cache_at(p.mask_idx);
-            cv.draw(&mask, x, (height - mask.h) / 2, p.color, p.alpha);
-            x += mask.w + p.gap_after;
+            x += p.width + p.gap_after;
         }
 
+        // 离屏表面按尺寸缓存：重绘频率远高于尺寸变化，
+        // 每次重绘都 CreateDIBSection/DeleteObject 会白白抖动 GDI 对象表。
+        // 尺寸变了（设备增减、DPI 变化）才重建。
+        let (mem, _bmp, _bits) = st.surface(width, height);
+        if mem.is_null() {
+            return;
+        }
         let screen = GetDC(std::ptr::null_mut());
-        let mem = CreateCompatibleDC(screen);
-        let mut bi: BITMAPINFO = std::mem::zeroed();
-        bi.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width,
-            biHeight: -height,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..std::mem::zeroed()
-        };
-        bi.bmiColors = [RGBQUAD::default()];
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        // 离屏表面按尺寸复用：重绘频率远高于尺寸变化，
+        // 每帧 CreateDIBSection/CreateCompatibleDC 再销毁只会抖动 GDI 对象表。
+        let (mem, bmp, bits) = st.surface(width, height);
         if !bmp.is_null() && !bits.is_null() {
             std::ptr::copy_nonoverlapping(
                 cv.px.as_ptr() as *const u8,
                 bits as *mut u8,
                 (width * height * 4) as usize,
             );
-            let old = SelectObject(mem, bmp);
             st.size = SIZE {
                 cx: width,
                 cy: height,
@@ -680,10 +1034,7 @@ fn paint() {
                     GetLastError()
                 ));
             }
-            SelectObject(mem, old);
-            DeleteObject(bmp);
         }
-        DeleteDC(mem);
         ReleaseDC(std::ptr::null_mut(), screen);
     }
 }
@@ -745,6 +1096,7 @@ pub fn create(
     anchor: Anchor,
     h_offset: i32,
     v_offset: i32,
+    gauge: GaugeStyle,
 ) -> bool {
     destroy();
 
@@ -755,9 +1107,13 @@ pub fn create(
         unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) };
 
     unsafe {
-        let taskbar = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+        let taskbar = ready_taskbar();
         if taskbar.is_null() {
-            crate::log("widget: 找不到 Shell_TrayWnd");
+            return false;
+        }
+        // 竖排任务栏（左右停靠）没有横向空间，挂件退回托盘图标模式
+        if !horizontal_taskbar() {
+            crate::log("widget: 任务栏竖排，改用托盘图标");
             return false;
         }
 
@@ -801,12 +1157,15 @@ pub fn create(
         // 挂到任务栏下面：这样它的 z-order 完全由任务栏决定，
         // 不会和 Win11 的隐藏图标面板这些顶层窗抢层级。
         // 先 SetParent 再改成 CHILD 样式，避免分层子窗口的兼容问题。
-        SetParent(wnd, taskbar);
+        if !attach_to_taskbar(wnd, taskbar) {
+            DestroyWindow(wnd);
+            return false;
+        }
         let style = GetWindowLongPtrW(wnd, GWL_STYLE) as u32;
         SetWindowLongPtrW(
             wnd,
             GWL_STYLE,
-            ((style & !(WS_POPUP as u32)) | WS_CHILD as u32) as isize,
+            ((style & !WS_POPUP) | WS_CHILD) as isize,
         );
         SetWindowPos(
             wnd,
@@ -820,6 +1179,7 @@ pub fn create(
 
         let state = State {
             wnd,
+            taskbar,
             tip: std::ptr::null_mut(),
             notify,
             click_msg,
@@ -830,6 +1190,7 @@ pub fn create(
             anchor,
             h_offset,
             v_offset,
+            gauge,
             size: SIZE { cx: 1, cy: 1 },
             last_pos: (i32::MIN, i32::MIN, 0, 0),
             last_width: -1,
@@ -843,6 +1204,13 @@ pub fn create(
                 px(13, dpi),
                 400,
                 &["Segoe UI Variable Text", "Segoe UI"],
+            ),
+            surface_cache: (
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             ),
             dpi,
         };
@@ -893,35 +1261,63 @@ unsafe fn create_tooltip(notify: HWND, wnd: HWND) -> HWND {
 pub fn destroy() {
     unsafe {
         let taken = (*std::ptr::addr_of_mut!(S)).take();
-        if let Some(state) = taken {
+        if let Some(mut state) = taken {
             if !state.tip.is_null() {
                 DestroyWindow(state.tip);
             }
             if !state.wnd.is_null() {
                 DestroyWindow(state.wnd);
             }
+            // 离屏表面是缓存的 GDI 对象，窗口没了必须显式释放，
+            // 否则每次重建挂件（Explorer 重启、分辨率变化）都会泄一个 DIB。
+            state.drop_surface();
         }
     }
 }
 
-pub fn alive() -> bool {
-    match s() {
-        Some(st) => unsafe { !st.wnd.is_null() && IsWindow(st.wnd) != 0 },
-        None => false,
+unsafe fn ready_taskbar() -> HWND {
+    let taskbar = taskbar_state();
+    let (left, top, right, bottom) = taskbar.bounds;
+    if taskbar.hwnd.is_null() || right <= left || bottom <= top || IsWindowVisible(taskbar.hwnd) == 0 {
+        return std::ptr::null_mut();
     }
+    taskbar.hwnd
+}
+
+unsafe fn attach_to_taskbar(wnd: HWND, taskbar: HWND) -> bool {
+    use windows_sys::Win32::Foundation::SetLastError;
+    SetLastError(0);
+    SetParent(wnd, taskbar);
+    let error = GetLastError();
+    if !is_attached(wnd, taskbar) {
+        crate::log(&format!("widget: 挂载任务栏失败 err={}", error));
+        return false;
+    }
+    true
+}
+
+unsafe fn is_attached(wnd: HWND, taskbar: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_PARENT};
+    !wnd.is_null() && GetAncestor(wnd, GA_PARENT) == taskbar
+}
+
+pub fn alive() -> bool {
+    s().is_some_and(|st| unsafe { is_attached(st.wnd, st.taskbar) })
 }
 
 /// 更新条目与悬停提示。
 ///
-/// 条目为空（用户在菜单里把设备全关掉）时把挂件整个隐藏，
-/// 不画占位图标，任务栏上就真的什么都不留。
+/// 条目为空（用户在菜单里把设备全关掉）时把挂件整个隐藏，任务栏上什么都不留。
 pub fn set_items(items: Vec<Item>, tooltip: String) {
     let Some(st) = s() else { return };
-    st.items = items;
-    st.tip_text = tooltip;
-    unsafe {
-        update_tip();
+    if st.tip_text != tooltip {
+        st.tip_text = tooltip;
+        unsafe { update_tip() };
     }
+    if st.items == items {
+        return;
+    }
+    st.items = items;
     if st.items.is_empty() {
         unsafe {
             ShowWindow(st.wnd, 0); // SW_HIDE
@@ -947,6 +1343,20 @@ pub fn set_anchor(anchor: Anchor) {
     if let Some(st) = s() {
         st.anchor = anchor;
         reposition();
+    }
+}
+
+/// 切换电量视觉方案。
+///
+/// 宽度会变（圆环/点阵比纯文字条宽），所以要重算布局并重新定位。
+pub fn set_gauge(gauge: GaugeStyle) {
+    if let Some(st) = s() {
+        if st.gauge == gauge {
+            return;
+        }
+        st.gauge = gauge;
+        crate::log(&format!("widget: 电量样式 -> {:?}", gauge));
+        refresh_layout();
     }
 }
 
@@ -1131,8 +1541,9 @@ pub fn rebuild_if_needed() {
             let anchor = st.anchor;
             let h = st.h_offset;
             let v = st.v_offset;
+            let g = st.gauge;
             destroy();
-            create(notify, click, light, anchor, h, v);
+            create(notify, click, light, anchor, h, v, g);
             return;
         }
         st.last_pos = (i32::MIN, i32::MIN, 0, 0);
