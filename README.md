@@ -9,7 +9,11 @@
 
 （上图里的 `[鼠标图示]`、`[闪电]` 是程序内嵌的线性图标，不是 emoji。）
 
-纯 Rust + Win32，单文件 exe，不装驱动、不开服务、不写系统目录。内存测量见「资源占用」。
+纯 Rust 双进程前后端分离架构，不装驱动、不开服务、不写系统目录：
+
+- **常驻后台守护进程（`WirelessMonitor.exe`）**：纯 Win32，约 575 KB，常态私享内存约 2.3 MB、GPU/显存占用 0。
+- **按需原生 GPUI 设置中心（`WirelessMonitorSettings.exe`）**：左键点击任务栏挂件即时拉起，关闭窗口立即退出释放 100% 内存与显存；自绘无边框标题栏、120fps 平滑滚动、可拖拽偏移滑块、三级性能档位与浅/深色主题。
+- **左右键极简分工**：左键打开设置中心，右键仅保留「打开设置中心 / 立即刷新 / 退出」3 项高频操作。
 
 ---
 
@@ -17,13 +21,18 @@
 
 两类：**单型号插件**（设备有特有逻辑）与**家族插件**（ODM 公模，一份代码覆盖多个品牌）。
 
-### 单型号插件（已真机验证）
+### 单型号插件
 
-| 设备 | 识别特征 | 电量来源 | 充电来源 | 状态 |
-|---|---|---|---|---|
-| 达尔优 A950 鼠标 | `260D:1074` / `260D:1084` | `0xFF02` feature 下行 + `0xFF01` input 上行，命令 `0x04` | 应答 `body[6]` | 真机验证 |
-| VGN S99 键盘（weisheng 家族） | `320F:5088`（2.4G）/ `320F:5055`（有线） | `0xFF1C:146` 输出报表，report id 4，命令 `26` | 按连接方式推断（该家族无充电位） | 真机验证 |
-| GameSir 超新星手柄 | `3537:103E`，`0xFFA0:1` | report id `0x07` → `0x06`，命令 `0x0A/0x01` | 固件值 `255` = 充电中 | 真机验证 |
+| 设备 | 识别特征 | 电量来源 | 充电来源 |
+|---|---|---|---|
+| 达尔优 A950 鼠标 | `260D:1074` / `260D:1084` | `0xFF02` feature 下行 + `0xFF01` input 上行，命令 `0x04` | 应答 `body[6]` |
+| VGN S99 键盘（weisheng 家族） | `320F:5088`（2.4G）/ `320F:5055`（有线） | `0xFF1C:146` 输出报表，report id 4，命令 `26` | 按连接方式推断（该家族无充电位） |
+| GameSir 超新星手柄 | `3537:103E`，`0xFFA0:1` | report id `0x07` → `0x06`，命令 `0x0A/0x01` | 固件值 `255` = 充电中 |
+
+> 代码里这三台插件的 `Verified` 仍是 `Protocol`（协议已内置待复测），
+> 不是 `Hardware`。`src/families.rs` 的 `summary_is_consistent` 断言 `hw == 0`
+> 也据此把关，所以本文不再标「真机验证」。
+> 状态标记的定义见 [docs/已支持设备清单.md](docs/已支持设备清单.md)。
 
 ### 家族插件（ODM 公模，协议已内置待真机复测）
 
@@ -58,12 +67,11 @@
 
 ## 安装
 
-1. 把 `WirelessMonitor.exe` 放到任意目录（例如 `D:\Tools\WirelessMonitor\`）
-2. 双击运行，任务栏右下角就会出现电量
-3. 右键点它 → **开机自动启动**，勾上即可
+- **安装包**：在 Releases 下载 `WirelessMonitor-0.4.0-x64-Setup.exe`，按向导安装（默认按当前用户安装，无需管理员权限）。
+- **绿色便携版**：下载 `WirelessMonitor-portable.zip`，将 `WirelessMonitor.exe` 与 `WirelessMonitorSettings.exe` 解压至同一目录，双击 `WirelessMonitor.exe` 即可运行。
+- **交互**：左键任务栏电量挂件打开原生 GPUI 设置中心（含开机自启、外观样式、位置滑块、性能档位）；右键弹出极简快捷菜单。
 
-卸载：右键 → 退出，删掉 exe 与同目录的 `WirelessMonitor.cfg` 即可。
-如果勾过开机自启，退出前先取消勾选（或在*设置 → 应用 → 启动*里关掉）。
+卸载：右键 → 退出，删掉程序目录及 `WirelessMonitor.cfg` 即可（安装包版可在系统「应用和功能」中一键卸载）。
 
 ---
 
@@ -361,9 +369,16 @@ plugins/    组装：这类设备用哪个集合、哪条通道、哪个解析�
 ```powershell
 cargo build --release
 cargo test  --release   # 协议回放 + 几何 + 名称识别
+cargo clippy --release --all-targets -- -D warnings   # 实测 0 warning
+cargo fmt --all -- --check                            # 现状未通过，见下
 ```
 
 产物在 `target/release/WirelessMonitor.exe`。
+
+当前 `cargo fmt --all -- --check` **不通过**（`src/icons.rs`、`tests/render_gauge_preview.rs`
+等多处与 rustfmt 默认格式有差异）。所以 `cargo fmt` 不是发布闸门，
+不要把这份仓库的格式当作规范；提交前是否跑 `cargo fmt` 由改动者自行决定，
+但**不要为了通过格式化去重排无关代码**。
 
 `Cargo.toml` 的 release profile 已经开了体积优化（`opt-level="s"`、`lto="fat"`、`codegen-units=1`、`panic="abort"`、`strip=true`）。
 
@@ -381,7 +396,7 @@ cargo test  --release   # 协议回放 + 几何 + 名称识别
 | 句柄数 | 256–258 |
 | 线程数 | 12 |
 | 空闲 CPU（10 秒采样） | 0.00% |
-| exe 体积 | 400 KiB |
+| exe 体积 | 406 KiB（415,232 字节） |
 
 ### 这些数字是怎么构成的
 
@@ -416,13 +431,14 @@ Raw Input 保留鼠标和键盘活动检测，每条消息最多读取一次数�
 - [`ex/dareu_a950_re/docs/protocol.md`](ex/dareu_a950_re/docs/protocol.md)：A950 帧格式、EEPROM 布局
 - [`ex/dareu_a950_re/evidence/readonly-probe.log`](ex/dareu_a950_re/evidence/readonly-probe.log)：A950 真机只读日志
 - [`ex/vgn/docs/15_实测复盘_weisheng_踩坑与勘误.md`](ex/vgn/docs/15_实测复盘_weisheng_踩坑与勘误.md)：S99 电量读取的坑与修正
-- [`ex/GameSir_C3_Reverse/supernova/docs/03_frame_format.md`](ex/GameSir_C3_Reverse/supernova/docs/03_frame_format.md)：超新星手柄帧格式与电量偏移
-- [`ex/GameSir_C3_Reverse/supernova/evidence/17_verified_traffic.md`](ex/GameSir_C3_Reverse/supernova/evidence/17_verified_traffic.md)：手柄真机报文全套
+- [`ex/GameSir_C3_Reverse/docs/02_battery.md`](ex/GameSir_C3_Reverse/docs/02_battery.md)：超新星手柄电量读取（载荷解析、字段语义、充电状态）
+- [`ex/GameSir_C3_Reverse/docs/06_command_reference.md`](ex/GameSir_C3_Reverse/docs/06_command_reference.md)：手柄全部指令与载荷布局
+- [`ex/GameSir_C3_Reverse/evidence/10_reference_frames.txt`](ex/GameSir_C3_Reverse/evidence/10_reference_frames.txt)：手柄标准报文黄金向量
 
 ## 参考
 
 任务栏挂件的定位与绘制思路来自原 C++ 项目
-[`Wireless-Device-Battery-Monitor`](Wireless-Device-Battery-Monitor/README.md)。
+[`Wireless-Device-Battery-Monitor`](ex/Wireless-Device-Battery-Monitor/README.md)。
 本项目把它重写为 Rust，删掉了全部用不到的厂商适配（原项目 25 个驱动），
 只保留插件化的读取框架与这三台设备。
 

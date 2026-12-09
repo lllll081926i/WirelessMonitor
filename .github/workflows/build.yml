@@ -35,43 +35,47 @@ jobs:
         continue-on-error: true
 
       - name: Cargo clippy
-        run: cargo clippy --release --target x86_64-pc-windows-msvc -- -D warnings
+        run: cargo clippy --release --workspace --target x86_64-pc-windows-msvc -- -D warnings
         continue-on-error: true
 
       - name: Build release
-        run: cargo build --release --target x86_64-pc-windows-msvc --locked
+        run: cargo build --release --workspace --target x86_64-pc-windows-msvc --locked
 
-      # 协议回放 + 几何 + 名称识别。这些用例不碰硬件，CI 上也能跑。
+      # 协议回放 + 几何 + 名称识别 + IPC 编解码。这些用例不碰硬件，CI 上也能跑。
       # 一旦红了说明协议解析行为变了，必须人工确认而不是直接 merge。
       - name: Unit tests
-        run: cargo test --release --target x86_64-pc-windows-msvc --locked
+        run: cargo test --release --workspace --target x86_64-pc-windows-msvc --locked
 
-      # 产物体积闸门。当前约 374 KB，上限留 25% 余量。
-      # 超了通常意味着误引入大依赖或调试符号，不是「功能变多」。
+      # 常驻后台守护进程体积闸门（当前约 575 KB，含多尺寸品牌图标与双管道 IPC）。
+      # 设置中心为按需拉起的独立 GPUI 进程，平时 0 驻留。
       - name: Check binary size
         shell: pwsh
         run: |
           $exe = "target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe"
+          $settings = "target/x86_64-pc-windows-msvc/release/WirelessMonitorSettings.exe"
           $size = (Get-Item $exe).Length
-          $limit = 480KB
-          Write-Host ("size = {0:N0} bytes (limit {1:N0})" -f $size, $limit)
+          $limit = 750KB
+          Write-Host ("daemon size = {0:N0} bytes (limit {1:N0})" -f $size, $limit)
+          Write-Host ("settings size = {0:N0} bytes" -f (Get-Item $settings).Length)
           if ($size -gt $limit) {
-            throw "exe 超出体积上限：$size > $limit"
+            throw "daemon exe 超出体积上限：$size > $limit"
           }
 
       - name: Show artifact info
         shell: pwsh
         run: |
           $exe = "target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe"
-          $f = Get-Item $exe
-          Write-Host ("size = {0:N0} bytes" -f $f.Length)
+          $settings = "target/x86_64-pc-windows-msvc/release/WirelessMonitorSettings.exe"
+          Get-Item $exe, $settings | Select-Object Name, Length
           (Get-Item $exe).VersionInfo | Format-List
 
       - name: Upload raw exe
         uses: actions/upload-artifact@v4
         with:
           name: WirelessMonitor-x64-exe
-          path: target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe
+          path: |
+            target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe
+            target/x86_64-pc-windows-msvc/release/WirelessMonitorSettings.exe
           if-no-files-found: error
 
   # 2) 打安装包：只有 tag 推送或手动触发才做
@@ -93,7 +97,7 @@ jobs:
           key: x64-msvc
 
       - name: Build release
-        run: cargo build --release --target x86_64-pc-windows-msvc --locked
+        run: cargo build --release --workspace --target x86_64-pc-windows-msvc --locked
 
       # Inno Setup 在 GitHub 的 windows runner 上预装在 Chocolatey 里
       - name: Install Inno Setup
@@ -121,7 +125,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path target/release | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe target/release/WirelessMonitor.exe -Force
-          Get-Item target/release/WirelessMonitor.exe | Select-Object Name, Length
+          Copy-Item target/x86_64-pc-windows-msvc/release/WirelessMonitorSettings.exe target/release/WirelessMonitorSettings.exe -Force
+          Get-Item target/release/WirelessMonitor.exe, target/release/WirelessMonitorSettings.exe | Select-Object Name, Length
 
       - name: Build installer
         shell: pwsh
@@ -142,7 +147,7 @@ jobs:
       - name: Upload portable zip
         shell: pwsh
         run: |
-          Compress-Archive -Path target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe, README.md, LICENSE -DestinationPath installer/Output/WirelessMonitor-portable.zip -Force
+          Compress-Archive -Path target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe, target/x86_64-pc-windows-msvc/release/WirelessMonitorSettings.exe, README.md, LICENSE -DestinationPath installer/Output/WirelessMonitor-portable.zip -Force
 
       - name: Upload portable zip artifact
         uses: actions/upload-artifact@v4

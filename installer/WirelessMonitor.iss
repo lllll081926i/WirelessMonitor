@@ -11,9 +11,10 @@
   #define AppVersion "0.1.0"
 #endif
 
-#define AppName "无线设备电量"
+#define AppName "WirelessMonitor"
 #define AppNameEn "Wireless Monitor"
 #define AppExe "WirelessMonitor.exe"
+#define SettingsExe "WirelessMonitorSettings.exe"
 #define AppPublisher "Wireless Monitor contributors"
 #define AppUrl "https://github.com/lllll081926i/WirelessMonitor"
 
@@ -55,6 +56,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 
 [Files]
 Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\{#SettingsExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; DestName: "README.md"; Flags: ignoreversion isreadme
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist

@@ -1,0 +1,233 @@
+//! 无死锁双单向 Named Pipe IPC 服务端 + 按需拉起原生 GPUI 设置中心。
+//!
+//! 为什么拆分两条单向管道：
+//! Windows 同步命名管道不允许在同一个句柄上跨线程并发读和写（会内核串行死锁）。
+//! 拆成：
+//! * `PIPE_STATE`（`PIPE_ACCESS_OUTBOUND`）：后台专用推送线程 → 设置界面（只写不读）
+//! * `PIPE_CMD`（`PIPE_ACCESS_INBOUND`）：设置界面 → 后台接收线程 → `PostMessageW`（只读不写）
+//!
+//! UI 线程调用 `broadcast()` 仅拷贝字符串进通道（微秒级非阻塞），**永不触碰任何管道句柄**。
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::io::{FromRawHandle, RawHandle};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    RECT,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    FlushFileBuffers, PIPE_ACCESS_INBOUND, PIPE_ACCESS_OUTBOUND,
+};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+    PIPE_WAIT,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    SetForegroundWindow, ShowWindow, SW_RESTORE,
+};
+
+use wmon_core::ipc::{Command, StateSnapshot, PIPE_CMD, PIPE_STATE};
+
+use crate::sys::wide;
+
+struct HubInner {
+    latest: Mutex<String>,
+    /// 每个已连接的订阅客户端拥有自己的无阻塞 mpsc 发送端。
+    subscribers: Mutex<Vec<mpsc::SyncSender<String>>>,
+}
+
+pub struct IpcHub {
+    inner: Arc<HubInner>,
+}
+
+impl IpcHub {
+    pub fn spawn(hwnd: HWND, cmd_msg: u32) -> Arc<Self> {
+        let inner = Arc::new(HubInner {
+            latest: Mutex::new(String::new()),
+            subscribers: Mutex::new(Vec::new()),
+        });
+        let inner_s = Arc::clone(&inner);
+        let _ = std::thread::Builder::new()
+            .name("wmon-ipc-state".into())
+            .spawn(move || state_accept_loop(inner_s));
+
+        let target = hwnd as usize;
+        let _ = std::thread::Builder::new()
+            .name("wmon-ipc-cmd".into())
+            .spawn(move || cmd_accept_loop(target, cmd_msg));
+
+        Arc::new(Self { inner })
+    }
+
+    /// UI 线程安全、零阻塞广播最新快照给全部设置客户端。
+    pub fn broadcast(&self, snap: &StateSnapshot) {
+        let payload = snap.encode();
+        if let Ok(mut guard) = self.inner.latest.lock() {
+            *guard = payload.clone();
+        }
+        let Ok(mut subs) = self.inner.subscribers.lock() else {
+            return;
+        };
+        subs.retain(|tx| match tx.try_send(payload.clone()) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(_)) => true, // 客户端忙时跳过旧帧，绝不阻塞 UI
+            Err(mpsc::TrySendError::Disconnected(_)) => false,
+        });
+    }
+}
+
+/// 服务端 → 客户端：只写状态流。
+fn state_accept_loop(inner: Arc<HubInner>) {
+    let pipe_w = wide(PIPE_STATE);
+    loop {
+        let handle: HANDLE = unsafe {
+            CreateNamedPipeW(
+                pipe_w.as_ptr(),
+                PIPE_ACCESS_OUTBOUND,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                8,
+                32768,
+                0,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            continue;
+        }
+        let connected = unsafe {
+            ConnectNamedPipe(handle, std::ptr::null_mut()) != 0
+                || GetLastError() == ERROR_PIPE_CONNECTED
+        };
+        if !connected {
+            unsafe { CloseHandle(handle) };
+            continue;
+        }
+
+        let (tx, rx) = mpsc::sync_channel::<String>(8);
+        if let Ok(latest) = inner.latest.lock() {
+            if !latest.is_empty() {
+                let _ = tx.try_send(latest.clone());
+            }
+        }
+        if let Ok(mut subs) = inner.subscribers.lock() {
+            subs.push(tx);
+        }
+
+        let raw_h = handle as usize;
+        let _ = std::thread::Builder::new()
+            .name("wmon-ipc-push".into())
+            .spawn(move || {
+                let mut file = unsafe { std::fs::File::from_raw_handle(raw_h as RawHandle) };
+                while let Ok(payload) = rx.recv() {
+                    if file.write_all(payload.as_bytes()).is_err() || file.flush().is_err() {
+                        break;
+                    }
+                }
+                unsafe {
+                    FlushFileBuffers(raw_h as HANDLE);
+                    DisconnectNamedPipe(raw_h as HANDLE);
+                }
+                drop(file);
+            });
+    }
+}
+
+/// 客户端 → 服务端：只读指令流。
+fn cmd_accept_loop(target_hwnd: usize, cmd_msg: u32) {
+    let pipe_w = wide(PIPE_CMD);
+    loop {
+        let handle: HANDLE = unsafe {
+            CreateNamedPipeW(
+                pipe_w.as_ptr(),
+                PIPE_ACCESS_INBOUND,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                8,
+                0,
+                16384,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            continue;
+        }
+        let connected = unsafe {
+            ConnectNamedPipe(handle, std::ptr::null_mut()) != 0
+                || GetLastError() == ERROR_PIPE_CONNECTED
+        };
+        if !connected {
+            unsafe { CloseHandle(handle) };
+            continue;
+        }
+
+        let raw_h = handle as usize;
+        let _ = std::thread::Builder::new()
+            .name("wmon-ipc-recv".into())
+            .spawn(move || {
+                let file = unsafe { std::fs::File::from_raw_handle(raw_h as RawHandle) };
+                let mut reader = BufReader::new(file);
+                let mut line = String::new();
+                while let Ok(n) = reader.read_line(&mut line) {
+                    if n == 0 {
+                        break;
+                    }
+                    if let Some(cmd) = Command::decode(&line) {
+                        let boxed = Box::into_raw(Box::new(cmd)) as isize;
+                        unsafe {
+                            if PostMessageW(target_hwnd as HWND, cmd_msg, 0, boxed) == 0 {
+                                drop(Box::from_raw(boxed as *mut Command));
+                            }
+                        }
+                    }
+                    line.clear();
+                }
+                unsafe { DisconnectNamedPipe(raw_h as HANDLE) };
+            });
+    }
+}
+
+static SETTINGS_PID: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "system" fn focus_pid_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+    let target = lp as u32;
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == target && IsWindowVisible(hwnd) != 0 {
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut r) != 0 && (r.right - r.left) > 400 {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            SETTINGS_PID.store(target, Ordering::Relaxed);
+            return 0; // found and focused
+        }
+    }
+    1
+}
+
+/// 打开或激活原生 GPUI 设置界面（按 PID 聚焦已有窗口，绝不重复多开）。
+pub fn open_settings_window() {
+    let prev = SETTINGS_PID.load(Ordering::Relaxed);
+    if prev != 0 {
+        // 如果已有设置窗口在运行，直接切到前台
+        SETTINGS_PID.store(0, Ordering::Relaxed);
+        unsafe { EnumWindows(Some(focus_pid_cb), prev as LPARAM) };
+        if SETTINGS_PID.load(Ordering::Relaxed) == prev {
+            return;
+        }
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(dir) = exe.parent() else { return };
+    let settings_exe = dir.join("WirelessMonitorSettings.exe");
+    if settings_exe.exists() {
+        if let Ok(child) = std::process::Command::new(&settings_exe).spawn() {
+            SETTINGS_PID.store(child.id(), Ordering::Relaxed);
+        }
+    }
+}

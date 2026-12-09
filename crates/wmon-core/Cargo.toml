@@ -1,0 +1,8 @@
+[package]
+name = "wmon-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# 零外部依赖：保证后台守护进程体积与内存占用极致精简
