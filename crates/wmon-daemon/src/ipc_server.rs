@@ -6,7 +6,7 @@
 //! * `PIPE_STATE`（`PIPE_ACCESS_OUTBOUND`）：后台专用推送线程 → 设置界面（只写不读）
 //! * `PIPE_CMD`（`PIPE_ACCESS_INBOUND`）：设置界面 → 后台接收线程 → `PostMessageW`（只读不写）
 //!
-//! UI 线程调用 `broadcast()` 仅拷贝字符串进通道（微秒级非阻塞），**永不触碰任何管道句柄**。
+//! UI 线程只更新最新快照并通知订阅者，管道写入由独立线程完成。
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::{FromRawHandle, RawHandle};
@@ -34,10 +34,27 @@ use wmon_core::ipc::{Command, StateSnapshot, PIPE_CMD, PIPE_STATE};
 
 use crate::sys::wide;
 
+#[derive(Default)]
 struct HubInner {
-    latest: Mutex<String>,
-    /// 每个已连接的订阅客户端拥有自己的无阻塞 mpsc 发送端。
-    subscribers: Mutex<Vec<mpsc::SyncSender<String>>>,
+    latest: Mutex<Arc<str>>,
+    subscribers: Mutex<Vec<mpsc::SyncSender<()>>>,
+}
+
+impl HubInner {
+    fn subscribe(&self) -> mpsc::Receiver<()> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        // 先登记，再唤醒。即使连接期间有更新，写线程也会读取最新快照。
+        let _ = tx.try_send(());
+        self.subscribers.lock().unwrap().push(tx);
+        rx
+    }
+
+    fn publish(&self, payload: String) {
+        *self.latest.lock().unwrap() = payload.into();
+        self.subscribers.lock().unwrap().retain(|tx| {
+            !matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(_)))
+        });
+    }
 }
 
 pub struct IpcHub {
@@ -46,10 +63,7 @@ pub struct IpcHub {
 
 impl IpcHub {
     pub fn spawn(hwnd: HWND, cmd_msg: u32) -> Arc<Self> {
-        let inner = Arc::new(HubInner {
-            latest: Mutex::new(String::new()),
-            subscribers: Mutex::new(Vec::new()),
-        });
+        let inner = Arc::new(HubInner::default());
         let inner_s = Arc::clone(&inner);
         let _ = std::thread::Builder::new()
             .name("wmon-ipc-state".into())
@@ -65,18 +79,7 @@ impl IpcHub {
 
     /// UI 线程安全、零阻塞广播最新快照给全部设置客户端。
     pub fn broadcast(&self, snap: &StateSnapshot) {
-        let payload = snap.encode();
-        if let Ok(mut guard) = self.inner.latest.lock() {
-            *guard = payload.clone();
-        }
-        let Ok(mut subs) = self.inner.subscribers.lock() else {
-            return;
-        };
-        subs.retain(|tx| match tx.try_send(payload.clone()) {
-            Ok(()) => true,
-            Err(mpsc::TrySendError::Full(_)) => true, // 客户端忙时跳过旧帧，绝不阻塞 UI
-            Err(mpsc::TrySendError::Disconnected(_)) => false,
-        });
+        self.inner.publish(snap.encode());
     }
 }
 
@@ -109,22 +112,16 @@ fn state_accept_loop(inner: Arc<HubInner>) {
             continue;
         }
 
-        let (tx, rx) = mpsc::sync_channel::<String>(8);
-        if let Ok(latest) = inner.latest.lock() {
-            if !latest.is_empty() {
-                let _ = tx.try_send(latest.clone());
-            }
-        }
-        if let Ok(mut subs) = inner.subscribers.lock() {
-            subs.push(tx);
-        }
-
+        let rx = inner.subscribe();
+        let state = Arc::clone(&inner);
         let raw_h = handle as usize;
         let _ = std::thread::Builder::new()
             .name("wmon-ipc-push".into())
             .spawn(move || {
                 let mut file = unsafe { std::fs::File::from_raw_handle(raw_h as RawHandle) };
-                while let Ok(payload) = rx.recv() {
+                while rx.recv().is_ok() {
+                    let payload = Arc::clone(&state.latest.lock().unwrap());
+                    if payload.is_empty() { continue; }
                     if file.write_all(payload.as_bytes()).is_err() || file.flush().is_err() {
                         break;
                     }
@@ -229,5 +226,25 @@ pub fn open_settings_window() {
         if let Ok(child) = std::process::Command::new(&settings_exe).spawn() {
             SETTINGS_PID.store(child.id(), Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_subscriber_gets_last_value_and_one_wakeup() {
+        let hub = HubInner::default();
+        let rx = hub.subscribe();
+        for n in 0..50 {
+            hub.publish(n.to_string());
+        }
+        assert_eq!(rx.try_recv(), Ok(()));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(&**hub.latest.lock().unwrap(), "49");
+        drop(rx);
+        hub.publish(String::new());
+        assert!(hub.subscribers.lock().unwrap().is_empty());
     }
 }

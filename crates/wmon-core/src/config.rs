@@ -10,6 +10,21 @@ pub const FILE_NAME: &str = "WirelessMonitor.cfg";
 pub const DEFAULT_H_OFFSET: i32 = 8;
 pub const MAX_SHOWN_LIMIT: u32 = 5;
 
+pub const BT_ID: &str = "bt-battery";
+pub const HID_ID: &str = "hid-battery";
+pub const XBOX_ID: &str = "xbox";
+
+pub fn is_fallback(id: &str) -> bool {
+    id == BT_ID || id == HID_ID || id == XBOX_ID
+}
+
+/// 任务栏和设置预览使用相同的排序、缓存可见性和数量限制。
+pub fn visible_devices(devices: &[DeviceRecord], max: u32) -> impl Iterator<Item = &DeviceRecord> {
+    devices.iter().filter(|d| {
+        d.shown && (d.online || (d.kind != Kind::Gamepad && !is_fallback(&d.plugin_id) && d.percent.is_some()))
+    }).take(if max == 0 { usize::MAX } else { max as usize })
+}
+
 /// 一台逻辑设备的持久化记录（同时作为前后端统一状态记录的持久化载体）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceRecord {
@@ -357,5 +372,22 @@ device=dareu-a950\t2.4G Wireless Receiver\t0\t85\t1\t1\t1796220186\t-\t1
         assert_eq!(s2.cfg, s.cfg);
         assert_eq!(s2.devices[0].key, "dareu-a950");
         assert_eq!(s2.devices[0].percent, Some(85));
+    }
+
+    #[test]
+    fn taskbar_limits_apply_after_visibility_and_cache_filtering() {
+        let device = |id, kind, online, shown| {
+            parse_device(&format!("{id}\t设备\t{kind}\t80\t0\t{shown}\t100\t-\t{online}")).unwrap()
+        };
+        let devices = [
+            device("hidden", 0, 1, 0),
+            device(BT_ID, 3, 0, 1),
+            device("controller", 2, 0, 1),
+            device("cached", 1, 0, 1),
+            device("mouse", 0, 1, 1),
+        ];
+        assert_eq!(visible_devices(&devices, 0).count(), 2);
+        let limited: Vec<_> = visible_devices(&devices, 1).collect();
+        assert_eq!(limited, [&devices[3]]);
     }
 }

@@ -152,16 +152,16 @@ pub fn product_string(coll: &HidCollection) -> String {
     }
 }
 
-pub struct HidDev {
+pub struct HidDev<'a> {
     handle: HANDLE,
-    coll: HidCollection,
+    coll: &'a HidCollection,
     overlapped: bool,
     event: HANDLE,
     buf: Vec<u8>,
 }
 
-impl HidDev {
-    pub fn open(coll: &HidCollection) -> Option<Self> {
+impl<'a> HidDev<'a> {
+    pub fn open(coll: &'a HidCollection) -> Option<Self> {
         let handle = unsafe {
             CreateFileW(
                 coll.path.as_ptr(),
@@ -183,14 +183,14 @@ impl HidDev {
         }
         Some(Self {
             handle,
-            coll: coll.clone(),
+            coll,
             overlapped: true,
             event,
             buf: Vec::new(),
         })
     }
 
-    pub fn open_feature_only(coll: &HidCollection) -> Option<Self> {
+    pub fn open_feature_only(coll: &'a HidCollection) -> Option<Self> {
         let handle = unsafe {
             CreateFileW(
                 coll.path.as_ptr(),
@@ -207,7 +207,7 @@ impl HidDev {
         }
         Some(Self {
             handle,
-            coll: coll.clone(),
+            coll,
             overlapped: false,
             event: std::ptr::null_mut(),
             buf: Vec::new(),
@@ -303,7 +303,7 @@ impl HidDev {
     }
 }
 
-impl Drop for HidDev {
+impl Drop for HidDev<'_> {
     fn drop(&mut self) {
         unsafe {
             CloseHandle(self.handle);
@@ -339,11 +339,6 @@ pub enum Outcome {
     Unavailable,
 }
 
-pub struct Response {
-    pub outcome: Outcome,
-    pub raw: Option<Vec<u8>>,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn transact(
     tx_coll: &HidCollection,
@@ -352,31 +347,21 @@ pub fn transact(
     feature_rid: u8,
     timeout_ms: u64,
     rounds: u32,
-    build: impl Fn() -> Vec<u8>,
+    payload: &[u8],
     parse: impl Fn(&[u8]) -> Reply,
-) -> Response {
+) -> Outcome {
     let mut tx = match match tx_kind {
         TxKind::Feature | TxKind::FeatureThenInput => HidDev::open_feature_only(tx_coll),
         TxKind::OutputIntr => HidDev::open(tx_coll),
     } {
         Some(d) => d,
-        None => {
-            return Response {
-                outcome: Outcome::Unavailable,
-                raw: None,
-            }
-        }
+        None => return Outcome::Unavailable,
     };
 
     let mut rx = if tx_kind == TxKind::FeatureThenInput {
         match HidDev::open(rx_coll.unwrap_or(tx_coll)) {
             Some(d) => Some(d),
-            None => {
-                return Response {
-                    outcome: Outcome::Unavailable,
-                    raw: None,
-                }
-            }
+            None => return Outcome::Unavailable,
         }
     } else {
         None
@@ -391,20 +376,16 @@ pub fn transact(
             }
         }
 
-        let payload = build();
         let sent = match tx_kind {
-            TxKind::Feature | TxKind::FeatureThenInput => tx.set_feature(&payload),
-            TxKind::OutputIntr => tx.write(&payload, 200),
+            TxKind::Feature | TxKind::FeatureThenInput => tx.set_feature(payload),
+            TxKind::OutputIntr => tx.write(payload, 200),
         };
         if !sent {
             if round + 1 < rounds.max(1) {
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
-            return Response {
-                outcome: Outcome::Unavailable,
-                raw: None,
-            };
+            return Outcome::Unavailable;
         }
 
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
@@ -418,27 +399,18 @@ pub fn transact(
             };
             let Some(raw) = raw else { break };
             match parse(&raw) {
-                Reply::Data(r) => {
-                    return Response {
-                        outcome: Outcome::Data(r),
-                        raw: Some(raw),
-                    }
-                }
-                Reply::Asleep => {
-                    return Response {
-                        outcome: Outcome::Asleep,
-                        raw: Some(raw),
-                    }
+                Reply::Data(r) => return Outcome::Data(r),
+                Reply::Asleep => return Outcome::Asleep,
+                Reply::Foreign if tx_kind == TxKind::Feature => {
+                    // Feature 报告可能一直返回同一旧帧，避免在超时前忙等。
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 Reply::Foreign => {}
             }
         }
     }
 
-    Response {
-        outcome: Outcome::Silence,
-        raw: None,
-    }
+    Outcome::Silence
 }
 
 // ---------------------------------------------------------------------------

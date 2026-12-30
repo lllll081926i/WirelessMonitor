@@ -108,6 +108,11 @@ fn drain_coalesce(first: Request, rx: &Receiver<Request>) -> PendingWork {
             Err(_) => break,
         }
     }
+    if work.active_vendors {
+        // 全部厂商已覆盖定向唤醒和手柄，保留独立的蓝牙任务。
+        work.plugins.clear();
+        work.gamepads = false;
+    }
     work
 }
 
@@ -135,9 +140,11 @@ where
             });
             continue;
         }
+        if work.active_vendors || !work.plugins.is_empty() || work.gamepads {
+            inv.refresh(false);
+        }
         if work.active_vendors {
             let t0 = Instant::now();
-            inv.refresh(false);
             let states = inv.poll_all_vendors();
             deliver(Snapshot {
                 scope: Scope::ActiveVendors,
@@ -148,7 +155,6 @@ where
         }
         if !work.plugins.is_empty() {
             let t0 = Instant::now();
-            inv.refresh(false);
             let states = inv.poll_plugins(&work.plugins);
             deliver(Snapshot {
                 scope: Scope::Plugins,
@@ -159,7 +165,6 @@ where
         }
         if work.gamepads && inv.has_gamepads() {
             let t0 = Instant::now();
-            inv.refresh(false);
             let states = inv.poll_gamepads();
             deliver(Snapshot {
                 scope: Scope::Gamepads,
@@ -184,6 +189,17 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vendor_pass_covers_gamepads_and_targeted_reads() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Request::Poll(Scope::Bluetooth)).unwrap();
+        tx.send(Request::Poll(Scope::Gamepads)).unwrap();
+        tx.send(Request::PollPlugins(vec!["vgn-weisheng".into()])).unwrap();
+        let w = drain_coalesce(Request::Poll(Scope::ActiveVendors), &rx);
+        assert!(w.active_vendors && w.bluetooth);
+        assert!(!w.gamepads && w.plugins.is_empty());
+    }
 
     #[test]
     fn coalescing_never_drops_woken_plugins_or_gamepads() {

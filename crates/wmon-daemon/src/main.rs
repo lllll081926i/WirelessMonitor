@@ -1,14 +1,15 @@
 //! WirelessMonitor 守护进程：极轻后台 + 任务栏挂件 + 事件驱动调度 + IPC 服务端。
 //!
 //! - 平时只运行本进程（~3–5 MB RAM，0 GPU / 0 显存，接近 0% CPU）；
-//! - 左键点击任务栏挂件 → 按需拉起原生 GPUI 设置中心（`WirelessMonitorSettings.exe`）；
-//! - 右键点击任务栏挂件 → 极简 3 项快捷菜单（打开设置中心 / 立即刷新 / 退出）。
+//! - 右键点击任务栏挂件 → 按需拉起原生 GPUI 设置中心（`WirelessMonitorSettings.exe`）；
+//! - 左键点击任务栏挂件 → 极简 3 项快捷菜单（打开设置中心 / 立即刷新 / 退出）。
 
 #![windows_subsystem = "windows"]
 
 mod discovery;
 mod hid;
 mod ipc_server;
+mod plugins;
 mod poller;
 mod proto;
 mod render;
@@ -68,6 +69,7 @@ const WM_IPC_CMD: u32 = WM_APP + 5;
 const WM_SHELL_EVENT: u32 = WM_APP + 6;
 
 const TIMER_SCHED: usize = 1;
+const TIMER_SAVE_OFFSET: usize = 6;
 const TIMER_HOTPLUG_FAST: usize = 2;
 const TIMER_HOTPLUG_SLOW: usize = 3;
 const TIMER_INPUT: usize = 4;
@@ -121,35 +123,16 @@ impl App {
 
     /// 供任务栏显示的设备切片（在线/缓存的非手柄已勾选设备 + 在线已勾选手柄，遵守 `max_shown`）。
     fn visible_devices(&self) -> Vec<&DeviceRecord> {
-        let mut out: Vec<&DeviceRecord> = self
-            .store
-            .devices
-            .iter()
-            .filter(|d| {
-                if !d.shown {
-                    return false;
-                }
-                if d.kind == Kind::Gamepad || discovery::is_fallback(&d.plugin_id) {
-                    d.online
-                } else {
-                    d.online || d.percent.is_some()
-                }
-            })
-            .collect();
-        let max = self.store.cfg.max_shown;
-        if max > 0 {
-            out.truncate(max as usize);
-        }
-        out
+        wmon_core::config::visible_devices(&self.store.devices, self.store.cfg.max_shown).collect()
     }
 
     fn make_tooltip(&self) -> String {
         let vis = self.visible_devices();
         if self.store.devices.is_empty() {
-            return "未发现无线设备 · 左键打开设置中心，右键刷新".into();
+            return "未发现无线设备 · 左键打开快捷菜单，右键打开设置中心".into();
         }
         if vis.is_empty() {
-            return "所有设备已隐藏 · 左键打开设置中心".into();
+            return "暂无显示设备 · 右键打开设置中心".into();
         }
         let mut lines = Vec::with_capacity(vis.len());
         for d in vis {
@@ -301,43 +284,26 @@ impl App {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let seen_keys: Vec<String> = snap.states.iter().map(|s| s.key.clone()).collect();
+        let seen = |key: &str| snap.states.iter().any(|s| s.key == key);
+        let mut dirty = false;
 
-        // 掉线状态收口（兜底设备 & 手柄不在本轮即标记 offline）
-        match snap.scope {
-            Scope::Full => {
-                for d in &mut self.store.devices {
-                    if !seen_keys.contains(&d.key) {
-                        d.online = false;
-                        if d.kind == Kind::Gamepad || discovery::is_fallback(&d.plugin_id) {
-                            d.charging = false;
-                        }
-                    }
+        // 定向补读只涉及个别插件，不据此判断其他设备是否离线。
+        for d in &mut self.store.devices {
+            let covered = match snap.scope {
+                Scope::Full => true,
+                Scope::Gamepads | Scope::ActiveVendors => {
+                    d.kind == Kind::Gamepad && !discovery::is_fallback(&d.plugin_id)
                 }
+                Scope::Bluetooth => d.plugin_id == discovery::BT_ID,
+                Scope::Plugins => false,
+            };
+            if covered && !seen(&d.key) {
+                dirty |= d.online || d.charging;
+                d.online = false;
+                d.charging = false;
             }
-            Scope::Gamepads => {
-                for d in &mut self.store.devices {
-                    if d.kind == Kind::Gamepad
-                        && !discovery::is_fallback(&d.plugin_id)
-                        && !seen_keys.contains(&d.key)
-                    {
-                        d.online = false;
-                        d.charging = false;
-                    }
-                }
-            }
-            Scope::Bluetooth => {
-                for d in &mut self.store.devices {
-                    if d.plugin_id == discovery::BT_ID && !seen_keys.contains(&d.key) {
-                        d.online = false;
-                        d.charging = false;
-                    }
-                }
-            }
-            Scope::ActiveVendors | Scope::Plugins => {}
         }
 
-        let mut dirty = false;
         for st in snap.states {
             dirty |= self.merge_device(st, now_unix);
         }
@@ -397,7 +363,9 @@ impl App {
                 }
 
                 // 若产品名更清晰则更新（避免有线/无线切换丢名字）
-                if !st.name.is_empty() && d.name != st.name {
+                let renamed = !st.name.is_empty() && d.name != st.name;
+                let kind_changed = d.kind != st.kind;
+                if renamed {
                     d.name = st.name;
                 }
                 d.kind = st.kind;
@@ -406,7 +374,7 @@ impl App {
                 d.asleep = asleep;
                 d.note = note;
 
-                d.percent != prev_pct
+                renamed || kind_changed || d.percent != prev_pct
                     || d.charging != prev_charging
                     || d.online != prev_online
                     || d.link != prev_link
@@ -518,6 +486,7 @@ impl App {
             };
             if self.last_vendor_poll.elapsed() >= Duration::from_secs(secs) {
                 self.last_vendor_poll = Instant::now();
+                self.last_gamepad_poll = self.last_vendor_poll;
                 self.poller.request(Request::Poll(Scope::ActiveVendors));
             }
         }
@@ -560,6 +529,8 @@ impl App {
             Command::SetOffset(h, v) => {
                 self.store.cfg.h_offset = h.clamp(-200, 200);
                 self.store.cfg.v_offset = v.clamp(-32, 32);
+                // 拖动期间即时定位，停止 250 ms 后写盘。定时器失败则立即保存。
+                save = unsafe { SetTimer(self.hwnd, TIMER_SAVE_OFFSET, 250, None) == 0 };
             }
             Command::SetGauge(g) => self.store.cfg.gauge = g,
             Command::SetMaxShown(n) => {
@@ -733,6 +704,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_TIMER => {
             match wp {
+                TIMER_SAVE_OFFSET => {
+                    KillTimer(hwnd, TIMER_SAVE_OFFSET);
+                    if let Some(app) = app_mut(hwnd) {
+                        app.store.save();
+                    }
+                }
                 TIMER_SHELL_SYNC => {
                     KillTimer(hwnd, TIMER_SHELL_SYNC);
                     widget::sync_position_and_zorder(false);
@@ -840,6 +817,34 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--quit") {
         quit_running();
+        return;
+    }
+    if args.iter().any(|a| a == "--plugins") {
+        let registry = plugins::Registry::load();
+        for spec in registry.specs() {
+            let channels = spec.pids.iter().map(|p| {
+                let pid = if p.pid == 0 { "*".into() } else { format!("{:04X}", p.pid) };
+                format!("{} {:04X}:{pid}", p.link.label(), p.vid)
+            }).collect::<Vec<_>>().join("  ");
+            println!("{}  {}  {:?}  {channels}", spec.id, spec.fallback_name, spec.proto);
+        }
+        for error in &registry.errors {
+            eprintln!("跳过插件  {error}");
+        }
+        if !registry.errors.is_empty() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--dump") {
+        let Some(paths) = hid::interface_paths() else {
+            eprintln!("无法枚举 HID 接口");
+            std::process::exit(1);
+        };
+        for c in hid::enumerate_paths(&paths) {
+            println!("{:04X}:{:04X}  页={:04X} 用途={:04X} 输入={} 输出={} 特征={}  {}",
+                c.vid, c.pid, c.usage_page, c.usage, c.in_len, c.out_len, c.feat_len, hid::product_string(&c));
+        }
         return;
     }
     if args.iter().any(|a| a == "--list") {

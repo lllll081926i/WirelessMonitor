@@ -1,23 +1,7 @@
-//! 统一声明式协议引擎 + 逻辑设备多通道合并。
-//!
-//! 关键架构升级：
-//! 1. 原先分散在 `plugins/dareu_a950.rs`、`vgn_s99.rs`、`gamesir_nova.rs`、
-//!    `families.rs`、`family_plugin.rs`、`proto.rs` 的 6 份文件合并为一份数据驱动引擎；
-//! 2. 引入**逻辑设备（LogicalSpec）**：同一设备的 2.4G Dongle 与 USB 有线 PID
-//!    归并为同一逻辑键，优先走有线通道读取并精准判定充电态，彻底根除双图标与状态互盖。
-
-use wmon_core::{Kind, Link, Reading};
+//! 厂商协议的端点选择、查询和报文编解码。
 
 use crate::hid::{self, HidCollection, Outcome, Reply, TxKind};
-
-/// 某台逻辑设备的一个物理通道（2.4G / USB 有线）。
-#[derive(Clone, Copy)]
-pub struct PidEntry {
-    pub vid: u16,
-    /// `0` 表示匹配该 VID 下所有符合 usage_page/usage 的 PID（如 GameSir 系列）。
-    pub pid: u16,
-    pub link: Link,
-}
+use wmon_core::Reading;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CompxEncoding {
@@ -37,298 +21,83 @@ pub enum ProtoKind {
     Nordic64,
 }
 
-/// 一台逻辑设备（多通道聚合规则 + 协议定义）。
-pub struct LogicalSpec {
-    /// 稳定逻辑键，同时作为插件 ID。
-    pub id: &'static str,
-    pub fallback_name: &'static str,
-    pub kind: Kind,
-    pub proto: ProtoKind,
-    pub pids: &'static [PidEntry],
+/// 枚举时一次性选定收发端点，各轮查询复用同一组路径。
+pub struct Endpoint {
+    pub tx: HidCollection,
+    rx: Option<HidCollection>,
 }
 
-const fn p(vid: u16, pid: u16, link: Link) -> PidEntry {
-    PidEntry { vid, pid, link }
-}
-
-/// 全部支持的厂商逻辑设备表（加新设备只需加一条记录）。
-pub const SPECS: &[LogicalSpec] = &[
-    // ---- 单型号深度适配（2.4G + 有线自动合并为同一逻辑设备） ----
-    LogicalSpec {
-        id: "dareu-a950",
-        fallback_name: "达尔优 A950 无线鼠标",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Compx17 {
-            encoding: CompxEncoding::Percent,
-            check_connect: true,
-        },
-        pids: &[
-            p(0x260D, 0x1074, Link::Receiver24G),
-            p(0x260D, 0x1084, Link::Wired),
-        ],
-    },
-    LogicalSpec {
-        id: "vgn-weisheng",
-        fallback_name: "VGN S99 无线键盘",
-        kind: Kind::Keyboard,
-        proto: ProtoKind::Weisheng,
-        pids: &[
-            p(0x320F, 0x5088, Link::Receiver24G),
-            p(0x320F, 0x5055, Link::Wired),
-        ],
-    },
-    LogicalSpec {
-        id: "gamesir-nova",
-        fallback_name: "GameSir 超新星手柄",
-        kind: Kind::Gamepad,
-        proto: ProtoKind::GameSir,
-        pids: &[p(0x3537, 0x0000, Link::Receiver24G)],
-    },
-    // ---- ODM 公模家族（同型号有线/无线同样自动合并） ----
-    LogicalSpec {
-        id: "compx-scyrox-v6",
-        fallback_name: "Scyrox V6",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Compx17 {
-            encoding: CompxEncoding::Steps,
-            check_connect: false,
-        },
-        pids: &[p(0x3554, 0xF5F4, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "compx-vxe-r1pm",
-        fallback_name: "VXE R1 Pro Max",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Compx17 {
-            encoding: CompxEncoding::Steps,
-            check_connect: false,
-        },
-        pids: &[p(0x3554, 0xF58A, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "compx-pulsar-x2v2",
-        fallback_name: "Pulsar X2 V2",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Compx17 {
-            encoding: CompxEncoding::Steps,
-            check_connect: false,
-        },
-        pids: &[p(0x3554, 0xF508, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "compx-ajazz-aj199",
-        fallback_name: "AJAZZ AJ199",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Compx17 {
-            encoding: CompxEncoding::Steps,
-            check_connect: false,
-        },
-        pids: &[p(0x25A7, 0xFA7C, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "compx-redragon-m801p",
-        fallback_name: "红龙 M801P",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Compx17 {
-            encoding: CompxEncoding::Steps,
-            check_connect: false,
-        },
-        pids: &[
-            p(0x25A7, 0xFA09, Link::Receiver24G),
-            p(0x25A7, 0xFA0A, Link::Wired),
-        ],
-    },
-    LogicalSpec {
-        id: "sino-glorious-o",
-        fallback_name: "Glorious Model O Wireless",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Sinowealth65,
-        pids: &[p(0x258A, 0x2022, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "sino-wlmouse-bxm",
-        fallback_name: "WLmouse Beast X Max",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Sinowealth65,
-        pids: &[p(0x36A7, 0xA880, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "sino-gwolves-8k",
-        fallback_name: "G-Wolves 8K",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Sinowealth65,
-        pids: &[p(0x33E4, 0x3854, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "sino-lamzu-mayax",
-        fallback_name: "LAMZU Maya X",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Sinowealth65,
-        pids: &[p(0x373E, 0x001C, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "sino-thunderobot-x7s",
-        fallback_name: "雷神 X7s Pro",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Sinowealth65,
-        pids: &[p(0x3973, 0x0210, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "nordic-chaos-m1",
-        fallback_name: "CHAOS M1",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Nordic64,
-        pids: &[p(0x1915, 0x520B, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "nordic-chaos-m1p",
-        fallback_name: "CHAOS M1 Pro",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Nordic64,
-        pids: &[p(0x1915, 0x520C, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "nordic-rm-mh01",
-        fallback_name: "仁魔 SA-MH01",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Nordic64,
-        pids: &[p(0x1915, 0x232A, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "nordic-darmoshark-m3",
-        fallback_name: "达摩鲨 M3",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Nordic64,
-        pids: &[p(0x248A, 0x5C2F, Link::Receiver24G)],
-    },
-    LogicalSpec {
-        id: "nordic-ogm-8k",
-        fallback_name: "唯硕 OGM 8K",
-        kind: Kind::Mouse,
-        proto: ProtoKind::Nordic64,
-        pids: &[p(0x1915, 0x0728, Link::Receiver24G)],
-    },
-];
-
-impl LogicalSpec {
-    /// 找出某个 HID 集合对应的通道类型。
-    pub fn match_pid(&self, c: &HidCollection) -> Option<Link> {
-        self.pids
-            .iter()
-            .find(|e| e.vid == c.vid && (e.pid == 0 || e.pid == c.pid))
-            .map(|e| e.link)
-    }
-
-    /// 该批集合是否具备本协议所需的通信端点。
-    pub fn has_endpoint(&self, colls: &[HidCollection]) -> bool {
-        match self.proto {
-            ProtoKind::Compx17 { .. } => {
-                colls.iter().any(|c| c.usage_page == 0xFF02)
-                    && colls.iter().any(|c| c.usage_page == 0xFF01 || c.usage_page == 0xFF02)
+impl ProtoKind {
+    pub fn bind(self, members: &[HidCollection]) -> Option<Endpoint> {
+        let mut rx = None;
+        let tx = match self {
+            Self::Compx17 { .. } => {
+                let tx = members
+                    .iter()
+                    .find(|c| c.usage_page == 0xFF02 && c.feat_len >= 17)?;
+                let input = members
+                    .iter()
+                    .find(|c| c.usage_page == 0xFF01 && c.in_len >= 16)
+                    .or_else(|| (tx.in_len >= 16).then_some(tx))?;
+                rx = Some(input.clone());
+                tx
             }
-            ProtoKind::Weisheng => colls.iter().any(|c| c.usage_page == 0xFF1C && c.usage == 146),
-            ProtoKind::GameSir => colls.iter().any(|c| c.usage_page == 0xFFA0 && c.usage == 1),
-            ProtoKind::Sinowealth65 => colls.iter().any(|c| c.feat_len >= 65 || c.is_vendor()),
-            ProtoKind::Nordic64 => colls.iter().any(|c| c.out_len >= 64 || c.is_vendor()),
-        }
-    }
-
-    /// 针对某逻辑设备（可能同时包含 Wired + 2.4G 集合），执行优先有线、回退无线的精准读取。
-    pub fn poll(&self, colls: &[HidCollection], rounds: u32) -> (Link, Option<Reading>, Option<Vec<u8>>) {
-        let wired_colls: Vec<HidCollection> = colls
-            .iter()
-            .filter(|c| self.match_pid(c) == Some(Link::Wired))
-            .cloned()
-            .collect();
-        let wireless_colls: Vec<HidCollection> = colls
-            .iter()
-            .filter(|c| self.match_pid(c) != Some(Link::Wired))
-            .cloned()
-            .collect();
-
-        let has_wired = !wired_colls.is_empty() && self.has_endpoint(&wired_colls);
-        let active_link = if has_wired {
-            Link::Wired
-        } else {
-            Link::Receiver24G
+            Self::Weisheng => members.iter().find(|c| {
+                c.usage_page == 0xFF1C && c.usage == 146 && c.out_len >= 8 && c.in_len >= 8
+            })?,
+            Self::GameSir => members.iter().find(|c| {
+                c.usage_page == 0xFFA0 && c.usage == 1 && c.out_len >= 32 && c.in_len >= 14
+            })?,
+            Self::Sinowealth65 => members.iter().find(|c| c.is_vendor() && c.feat_len >= 65)?,
+            Self::Nordic64 => members
+                .iter()
+                .find(|c| c.is_vendor() && c.out_len >= 64 && c.in_len >= 12)?,
         };
-
-        // 优先查询有线通道（免丢包、精准反映充电），若失败且有无线通道则自动回退
-        let primary = if has_wired { &wired_colls } else { &wireless_colls };
-        let (mut reading, mut raw) = self.poll_channel(primary, has_wired, rounds);
-        if reading.is_none() && has_wired && !wireless_colls.is_empty() {
-            let (fb_r, fb_raw) = self.poll_channel(&wireless_colls, false, rounds);
-            reading = fb_r;
-            raw = fb_raw;
-        }
-
-        // Weisheng 家族帧内无充电位：有线通道存在即充电中，纯 2.4G 则未充电
-        if self.proto == ProtoKind::Weisheng {
-            if let Some(ref mut r) = reading {
-                r.charging = has_wired;
-            }
-        }
-
-        (active_link, reading, raw)
+        Some(Endpoint { tx: tx.clone(), rx })
     }
 
-    fn poll_channel(
-        &self,
-        colls: &[HidCollection],
-        is_wired: bool,
-        rounds: u32,
-    ) -> (Option<Reading>, Option<Vec<u8>>) {
-        match self.proto {
+    pub fn poll_channel(self, endpoint: &Endpoint, is_wired: bool) -> Option<Reading> {
+        let coll = &endpoint.tx;
+        match self {
             ProtoKind::Compx17 {
                 encoding,
                 check_connect,
             } => {
-                let Some(tx) = colls
-                    .iter()
-                    .find(|c| c.usage_page == 0xFF02)
-                    .or_else(|| colls.iter().find(|c| c.usage_page == 0xFF01))
-                else {
-                    return (None, None);
-                };
-                let rx = colls
-                    .iter()
-                    .find(|c| c.usage_page == 0xFF01)
-                    .unwrap_or(tx);
+                let tx = coll;
+                let rx = endpoint.rx.as_ref();
                 let resp = hid::transact(
                     tx,
-                    Some(rx),
+                    rx,
                     TxKind::FeatureThenInput,
                     0,
                     380,
-                    rounds,
-                    || compx17::build(0x08, &[compx17::CMD_BATTERY]).to_vec(),
+                    1,
+                    &compx17::build(0x08, &[compx17::CMD_BATTERY]),
                     |raw| match compx17::parse_frame(raw, 0x09) {
                         Some(body) if body.first() == Some(&compx17::CMD_BATTERY) => {
-                            compx17::parse_battery(&body, encoding)
+                            compx17::parse_battery(body, encoding)
                         }
                         _ => Reply::Foreign,
                     },
                 );
-                let mut reading = match resp.outcome {
+                let mut reading = match resp {
                     Outcome::Data(r) => r,
-                    Outcome::Asleep => {
-                        return (Some(Reading::default().online(Some(false))), resp.raw)
-                    }
-                    _ => return (None, resp.raw),
+                    Outcome::Asleep => return Some(Reading::default().online(Some(false))),
+                    _ => return None,
                 };
                 // 有线直连时设备必然在线，不再额外发 CMD_CONNECT；无线时查在线位且超时保留在线
                 if check_connect && !is_wired {
                     let conn = hid::transact(
                         tx,
-                        Some(rx),
+                        rx,
                         TxKind::FeatureThenInput,
                         0,
                         200,
                         1,
-                        || compx17::build(0x08, &[compx17::CMD_CONNECT]).to_vec(),
+                        &compx17::build(0x08, &[compx17::CMD_CONNECT]),
                         |raw| match compx17::parse_frame(raw, 0x09) {
                             Some(body) if body.first() == Some(&compx17::CMD_CONNECT) => {
-                                match compx17::parse_online(&body) {
+                                match compx17::parse_online(body) {
                                     Some(on) => Reply::Data(Reading::default().online(Some(on))),
                                     None => Reply::Foreign,
                                 }
@@ -336,122 +105,93 @@ impl LogicalSpec {
                             _ => Reply::Foreign,
                         },
                     );
-                    if let Outcome::Data(d) = conn.outcome {
+                    if let Outcome::Data(d) = conn {
                         if d.online == Some(false) {
                             reading = reading.online(Some(false)).note("休眠缓存");
                         }
-                    } else if matches!(conn.outcome, Outcome::Asleep) {
+                    } else if matches!(conn, Outcome::Asleep) {
                         reading = reading.online(Some(false)).note("休眠缓存");
                     }
                 }
-                (Some(reading), resp.raw)
+                Some(reading)
             }
             ProtoKind::Weisheng => {
-                let Some(coll) = colls.iter().find(|c| c.usage_page == 0xFF1C && c.usage == 146)
-                else {
-                    return (None, None);
-                };
                 let resp = hid::transact(
                     coll,
                     None,
                     TxKind::OutputIntr,
                     0,
                     500,
-                    rounds,
-                    || weisheng::build().to_vec(),
+                    1,
+                    &weisheng::build(),
                     weisheng::parse,
                 );
-                let reading = match resp.outcome {
+                match resp {
                     Outcome::Data(r) => Some(r.online(Some(true))),
-                    Outcome::Asleep => Some(Reading::default().online(Some(false)).note("键盘休眠")),
+                    Outcome::Asleep => {
+                        Some(Reading::default().online(Some(false)).note("键盘休眠"))
+                    }
                     Outcome::Silence | Outcome::Unavailable => {
                         Some(Reading::default().online(Some(false)))
                     }
-                };
-                (reading, resp.raw)
+                }
             }
             ProtoKind::GameSir => {
-                let Some(coll) = colls.iter().find(|c| c.usage_page == 0xFFA0 && c.usage == 1)
-                else {
-                    return (None, None);
-                };
                 let resp = hid::transact(
                     coll,
                     None,
                     TxKind::OutputIntr,
                     0,
                     1500,
-                    rounds,
-                    || gamesir::build().to_vec(),
+                    1,
+                    &gamesir::build(),
                     gamesir::parse,
                 );
-                let reading = match resp.outcome {
+                match resp {
                     Outcome::Data(r) => Some(r),
                     _ => None,
-                };
-                (reading, resp.raw)
+                }
             }
             ProtoKind::Sinowealth65 => {
-                let Some(coll) = colls
-                    .iter()
-                    .find(|c| c.feat_len >= 65)
-                    .or_else(|| colls.iter().find(|c| c.is_vendor()))
-                else {
-                    return (None, None);
-                };
                 let resp = hid::transact(
                     coll,
                     None,
                     TxKind::Feature,
                     0x00,
                     550,
-                    rounds.max(2),
-                    || sinowealth::build(0x00, sinowealth::CMD_BATTERY).to_vec(),
+                    2,
+                    &sinowealth::build(0x00, sinowealth::CMD_BATTERY),
                     sinowealth::parse,
                 );
-                let reading = match resp.outcome {
+                match resp {
                     Outcome::Data(r) => Some(r.online(Some(true))),
-                    Outcome::Asleep => Some(Reading::default().online(Some(false)).note("设备休眠")),
+                    Outcome::Asleep => {
+                        Some(Reading::default().online(Some(false)).note("设备休眠"))
+                    }
                     _ => None,
-                };
-                (reading, resp.raw)
+                }
             }
             ProtoKind::Nordic64 => {
-                let Some(coll) = colls
-                    .iter()
-                    .find(|c| c.out_len >= 64)
-                    .or_else(|| colls.iter().find(|c| c.is_vendor()))
-                else {
-                    return (None, None);
-                };
                 let resp = hid::transact(
                     coll,
                     None,
                     TxKind::OutputIntr,
                     0,
                     550,
-                    rounds.max(2),
-                    || nordic64::build(!is_wired).to_vec(),
+                    2,
+                    &nordic64::build(!is_wired),
                     nordic64::parse,
                 );
-                let reading = match resp.outcome {
+                match resp {
                     Outcome::Data(r) => Some(r.online(Some(true))),
-                    Outcome::Asleep => Some(Reading::default().online(Some(false)).note("设备休眠")),
+                    Outcome::Asleep => {
+                        Some(Reading::default().online(Some(false)).note("设备休眠"))
+                    }
                     _ => None,
-                };
-                (reading, resp.raw)
+                }
             }
         }
     }
-}
-
-/// 检查某 VID/PID 是否已被任何厂商逻辑设备认领。
-pub fn is_claimed_vid_pid(vid: u16, pid: u16) -> bool {
-    SPECS.iter().any(|s| {
-        s.pids
-            .iter()
-            .any(|e| e.vid == vid && (e.pid == 0 || e.pid == pid))
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -483,13 +223,14 @@ pub mod compx17 {
         f
     }
 
-    pub fn parse_frame(raw: &[u8], report_id: u8) -> Option<Vec<u8>> {
+    pub fn parse_frame(raw: &[u8], report_id: u8) -> Option<&[u8]> {
         if raw.len() >= REPORT_LEN && raw[0] == report_id {
             let f = &raw[..REPORT_LEN];
-            return (checksum(f) == f[REPORT_LEN - 1]).then(|| f[1..REPORT_LEN - 1].to_vec());
+            return (checksum(f) == f[REPORT_LEN - 1]).then_some(&f[1..REPORT_LEN - 1]);
         }
-        if raw.len() >= 16 && raw[0] != report_id && checksum(&raw[..16]) == raw[15] {
-            return Some(raw[..15].to_vec());
+        // 若驱动剥离了报告 ID，校验和仍包含原始 ID。
+        if raw.len() == 16 && checksum(&raw[..15]).wrapping_sub(report_id) == raw[15] {
+            return Some(&raw[..15]);
         }
         None
     }
@@ -564,7 +305,10 @@ pub mod nordic64 {
     use wmon_core::Reading;
 
     pub fn checksum(frame: &[u8]) -> u8 {
-        frame.iter().take(63).fold(0xA1u8, |acc, b| acc.wrapping_sub(*b))
+        frame
+            .iter()
+            .take(63)
+            .fold(0xA1u8, |acc, b| acc.wrapping_sub(*b))
     }
 
     pub fn build(wireless: bool) -> [u8; 64] {
@@ -662,24 +406,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unique_spec_ids_and_no_vid_pid_collision() {
-        let mut ids = Vec::new();
-        let mut vidpids = Vec::new();
-        for s in SPECS {
-            assert!(!ids.contains(&s.id), "重复逻辑设备 id: {}", s.id);
-            ids.push(s.id);
-            for p in s.pids {
-                if p.pid != 0 {
-                    assert!(
-                        !vidpids.contains(&(p.vid, p.pid)),
-                        "VID:PID {:04X}:{:04X} 重复注册",
-                        p.vid,
-                        p.pid
-                    );
-                    vidpids.push((p.vid, p.pid));
-                }
-            }
-        }
+    fn compx_stripped_id_still_validates_original_checksum() {
+        let mut frame = compx17::build(9, &[4, 0, 0, 0, 0, 8, 0]);
+        let body = compx17::parse_frame(&frame[1..], 9).unwrap();
+        assert_eq!(
+            compx17::parse_battery(body, CompxEncoding::Steps),
+            Reply::Data(Reading::new(80))
+        );
+        frame[6] ^= 1;
+        assert!(compx17::parse_frame(&frame[1..], 9).is_none());
+        assert!(compx17::parse_frame(&frame, 9).is_none());
+    }
+
+    #[test]
+    fn family_decoders_handle_charging_and_invalid_percentages() {
+        let mut feature = [0, 0, 0, 2, 2, 0, 0x83, 1, 69];
+        assert_eq!(
+            sinowealth::parse(&feature),
+            Reply::Data(Reading::new(69).charging(true))
+        );
+        feature[8] = 105;
+        assert_eq!(sinowealth::parse(&feature), Reply::Foreign);
+        let mut frame = [0x41, 0, 0, 1, 0, 0, 0x15, 0x19, 0, 0, 1, 73];
+        assert_eq!(
+            nordic64::parse(&frame),
+            Reply::Data(Reading::new(73).charging(true))
+        );
+        frame[11] = 101;
+        assert_eq!(nordic64::parse(&frame), Reply::Foreign);
     }
 
     #[test]
@@ -692,7 +446,7 @@ mod tests {
         f[16] = compx17::checksum(&f);
         let body = compx17::parse_frame(&f, 0x09).unwrap();
         assert_eq!(
-            compx17::parse_battery(&body, CompxEncoding::Percent),
+            compx17::parse_battery(body, CompxEncoding::Percent),
             Reply::Data(Reading::new(85).charging(true))
         );
 

@@ -21,16 +21,11 @@ use wmon_core::config::DeviceRecord;
 use wmon_core::{Kind, Link, Reading};
 
 use crate::hid::{self, HidCollection};
-use crate::proto::{self, LogicalSpec};
+use crate::plugins::Registry;
+use crate::proto::{Endpoint, ProtoKind};
 use crate::sys::wide;
 
-pub const BT_ID: &str = "bt-battery";
-pub const HID_ID: &str = "hid-battery";
-pub const XBOX_ID: &str = "xbox";
-
-pub fn is_fallback(id: &str) -> bool {
-    id == BT_ID || id == HID_ID || id == XBOX_ID
-}
+pub use wmon_core::config::{is_fallback, BT_ID, HID_ID, XBOX_ID};
 
 /// 一轮探测产出的单台设备结果。
 #[derive(Clone, Debug)]
@@ -44,17 +39,41 @@ pub struct PolledDevice {
 }
 
 /// 一台被厂商逻辑规范认领的设备（已将 2.4G + 有线集合合并）。
-pub struct Claimed {
-    pub spec: &'static LogicalSpec,
-    pub collections: Vec<HidCollection>,
-    pub name: String,
+struct Claimed {
+    id: String,
+    kind: Kind,
+    proto: ProtoKind,
+    wired: Option<Endpoint>,
+    receiver: Option<Endpoint>,
+    name: String,
+}
+
+impl Claimed {
+    fn read_with(&self, query: impl Fn(&Endpoint, bool) -> Option<Reading>) -> (Link, Option<Reading>) {
+        let wired = self.wired.is_some();
+        let mut reading = self.wired.as_ref().and_then(|ep| query(ep, true));
+        // 休眠和超时都有可能返回无电量的 Reading，仍需尝试接收器。
+        if reading.as_ref().and_then(|r| r.percent).is_none() {
+            if let Some(ep) = &self.receiver {
+                reading = query(ep, false).or(reading);
+            }
+        }
+        if self.proto == ProtoKind::Weisheng {
+            if let Some(r) = &mut reading {
+                r.charging = wired && r.percent.is_some();
+            }
+        }
+        // 连接方式表示物理接线状态，切换查询端点不会改变插线状态。
+        (if wired { Link::Wired } else { Link::Receiver24G }, reading)
+    }
 }
 
 /// 缓存的 HID 清单（接口路径未变时不重新枚举打开几十个句柄）。
 #[derive(Default)]
 pub struct Inventory {
     paths: Option<Vec<u16>>,
-    collections: Vec<HidCollection>,
+    registry: Registry,
+    unclaimed: Vec<HidCollection>,
     claimed: Vec<Claimed>,
 }
 
@@ -65,13 +84,15 @@ impl Inventory {
             return;
         }
         let colls = hid::enumerate_paths(&paths);
-        self.claimed = claim_logical(&colls);
-        self.collections = colls;
+        if force || self.paths.is_none() {
+            self.registry = Registry::load();
+        }
+        (self.claimed, self.unclaimed) = claim_logical(colls, &self.registry, hid::product_string);
         self.paths = Some(paths);
     }
 
     pub fn has_gamepads(&self) -> bool {
-        self.claimed.iter().any(|c| c.spec.kind == Kind::Gamepad)
+        self.claimed.iter().any(|c| c.kind == Kind::Gamepad)
     }
 
     pub fn poll_all_vendors(&self) -> Vec<PolledDevice> {
@@ -82,12 +103,12 @@ impl Inventory {
         poll_claimed(
             self.claimed
                 .iter()
-                .filter(|c| ids.iter().any(|id| id == c.spec.id)),
+                .filter(|c| ids.iter().any(|id| id == &c.id)),
         )
     }
 
     pub fn poll_gamepads(&self) -> Vec<PolledDevice> {
-        poll_claimed(self.claimed.iter().filter(|c| c.spec.kind == Kind::Gamepad))
+        poll_claimed(self.claimed.iter().filter(|c| c.kind == Kind::Gamepad))
     }
 
     pub fn poll_fallbacks(&self, vendor_states: &[PolledDevice]) -> Vec<PolledDevice> {
@@ -106,7 +127,7 @@ impl Inventory {
             }
         }
         // 2. 标准 HID 电量字段
-        for d in poll_standard_hid(&self.collections, &seen_names) {
+        for d in poll_standard_hid(&self.unclaimed, &seen_names) {
             let low = d.name.trim().to_lowercase();
             if !seen_names.contains(&low) {
                 seen_names.push(low);
@@ -126,52 +147,68 @@ impl Inventory {
 }
 
 /// 将属于同一逻辑设备的全部集合（含 2.4G 与 USB 有线）合并为一个 `Claimed`。
-pub fn claim_logical(collections: &[HidCollection]) -> Vec<Claimed> {
-    let mut grouped: BTreeMap<usize, Vec<HidCollection>> = BTreeMap::new();
+fn claim_logical(
+    collections: Vec<HidCollection>,
+    registry: &Registry,
+    product: impl Fn(&HidCollection) -> String,
+) -> (Vec<Claimed>, Vec<HidCollection>) {
+    let mut groups: BTreeMap<(u16, u16), Vec<HidCollection>> = BTreeMap::new();
     for c in collections {
-        if c.vid == 0 {
-            continue;
-        }
-        if let Some(idx) = proto::SPECS.iter().position(|s| s.match_pid(c).is_some()) {
-            grouped.entry(idx).or_default().push(c.clone());
+        if c.vid != 0 {
+            groups.entry((c.vid, c.pid)).or_default().push(c);
         }
     }
     let mut out = Vec::new();
-    for (idx, members) in grouped {
-        let spec = &proto::SPECS[idx];
-        if !spec.has_endpoint(&members) {
-            continue;
+    for spec in registry.specs() {
+        let (mut wired, mut receiver) = (None, None);
+        let mut name = None;
+        for p in spec.pids {
+            let slot = if p.link == Link::Wired { &mut wired } else { &mut receiver };
+            if slot.is_some() {
+                continue;
+            }
+            let last_pid = if p.pid == 0 { u16::MAX } else { p.pid };
+            let binding = groups.range((p.vid, p.pid)..=(p.vid, last_pid))
+                .find_map(|(&key, members)| spec.proto.bind(members).map(|ep| (key, ep)));
+            let Some((key, ep)) = binding else { continue };
+            *slot = Some(ep);
+            // 只有绑定成功的这一组 VID:PID 才退出标准 HID 兜底。
+            for c in groups.remove(&key).unwrap() {
+                if name.as_ref().is_some_and(|(preferred, _)| *preferred) {
+                    break;
+                }
+                let candidate = product(&c);
+                if !candidate.is_empty() {
+                    let lower = candidate.to_ascii_lowercase();
+                    let preferred = !lower.contains("dongle") && !lower.contains("receiver");
+                    if name.is_none() || preferred {
+                        name = Some((preferred, candidate));
+                    }
+                }
+            }
         }
-        // 优先取设备实际产品名（若同时插着接收器与有线，优先取更干净的名字，不含 Dongle 后缀优先）
-        let mut names: Vec<String> = members
-            .iter()
-            .map(hid::product_string)
-            .filter(|s| !s.is_empty())
-            .collect();
-        names.sort_by_key(|n| {
-            let l = n.to_lowercase();
-            usize::from(l.contains("dongle") || l.contains("receiver"))
-        });
-        let name = names
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| spec.fallback_name.to_string());
-        out.push(Claimed {
-            spec,
-            collections: members,
-            name,
-        });
+        if wired.is_some() || receiver.is_some() {
+            out.push(Claimed {
+                id: spec.id.into(),
+                kind: spec.kind,
+                proto: spec.proto,
+                wired,
+                receiver,
+                name: name.filter(|(preferred, _)| *preferred)
+                    .map(|(_, s)| s).unwrap_or_else(|| spec.fallback_name.into()),
+            });
+        }
     }
-    out
+    (out, groups.into_values().flatten().collect())
 }
 
 fn poll_one(c: &Claimed) -> PolledDevice {
-    let (link, reading, _) = c.spec.poll(&c.collections, 1);
+    let (link, reading) = c.read_with(|ep, wired| c.proto.poll_channel(ep, wired));
     PolledDevice {
-        key: c.spec.id.to_string(),
-        plugin_id: c.spec.id.to_string(),
+        key: c.id.clone(),
+        plugin_id: c.id.clone(),
         name: c.name.clone(),
-        kind: c.spec.kind,
+        kind: c.kind,
         link,
         reading,
     }
@@ -203,10 +240,7 @@ fn poll_standard_hid(collections: &[HidCollection], taken: &[String]) -> Vec<Pol
         }
     }
     let mut out = Vec::new();
-    for ((vid, pid), members) in by_vp {
-        if proto::is_claimed_vid_pid(vid, pid) {
-            continue;
-        }
+    for members in by_vp.into_values() {
         let mut percent = None;
         for c in &members {
             if matches!(c.usage_page, 0x01 | 0x84 | 0x85) || (c.feat_len == 0 && c.in_len == 0) {
@@ -547,4 +581,50 @@ unsafe fn container_id(dev: u32) -> Option<String> {
 unsafe fn has_problem(dev: u32) -> bool {
     let (mut status, mut prob): (CM_DEVNODE_STATUS_FLAGS, CM_PROB) = (0, 0);
     CM_Get_DevNode_Status(&mut status, &mut prob, dev, 0) == 0 && (status & DN_HAS_PROBLEM) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keyboard(pid: u16) -> HidCollection {
+        HidCollection {
+            path: vec![], vid: 0x320F, pid, usage_page: 0xFF1C, usage: 146,
+            in_len: 9, out_len: 8, feat_len: 0,
+        }
+    }
+
+    #[test]
+    fn wired_timeout_uses_receiver_and_preserves_charging() {
+        let (claimed, rest) = claim_logical(
+            vec![keyboard(0x5088), keyboard(0x5055)], &Registry::default(), |_| String::new(),
+        );
+        assert!(rest.is_empty());
+        assert_eq!(claimed.len(), 1);
+        let (link, reading) = claimed[0].read_with(|_, wired| {
+            if wired { Some(Reading::default().online(Some(false))) } else { Some(Reading::new(79)) }
+        });
+        assert_eq!(link, Link::Wired);
+        assert_eq!(reading, Some(Reading::new(79).charging(true)));
+        let (_, primary) = claimed[0].read_with(|_, wired| {
+            assert!(wired);
+            Some(Reading::new(80))
+        });
+        assert_eq!(primary.unwrap().percent, Some(80));
+    }
+
+    #[test]
+    fn unusable_endpoints_and_unrelated_gamesir_pid_keep_standard_fallback() {
+        let mut short = keyboard(0x5055);
+        short.out_len = 1;
+        let unrelated = HidCollection { vid: 0x3537, pid: 8, ..keyboard(0) };
+        let gamepad = HidCollection { vid: 0x3537, pid: 9, usage_page: 0xFFA0, usage: 1,
+            in_len: 32, out_len: 32, ..keyboard(0) };
+        let (claimed, rest) = claim_logical(
+            vec![short, unrelated, gamepad, keyboard(0x5088)], &Registry::default(), |_| String::new(),
+        );
+        assert_eq!(claimed.len(), 2);
+        assert!(claimed.iter().all(|c| c.wired.is_none()));
+        assert_eq!(rest.iter().map(|c| c.pid).collect::<Vec<_>>(), [0x5055, 8]);
+    }
 }
