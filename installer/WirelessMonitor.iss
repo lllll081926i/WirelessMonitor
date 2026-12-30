@@ -11,6 +11,10 @@
   #define AppVersion "0.1.0"
 #endif
 
+#ifndef BinaryDir
+  #define BinaryDir "..\target\release"
+#endif
+
 #define AppName "WirelessMonitor"
 #define AppNameEn "Wireless Monitor"
 #define AppExe "WirelessMonitor.exe"
@@ -54,9 +58,12 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "autostart"; Description: "开机自动启动"; GroupDescription: "附加选项："; Flags: checkedonce
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加选项："; Flags: unchecked
 
+[Dirs]
+Name: "{app}\plugins"
+
 [Files]
-Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\{#SettingsExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinaryDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinaryDir}\{#SettingsExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; DestName: "README.md"; Flags: ignoreversion isreadme
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
