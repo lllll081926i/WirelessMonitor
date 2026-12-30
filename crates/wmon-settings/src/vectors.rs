@@ -408,8 +408,8 @@ pub fn gauge_visual(
     .size(px(size))
 }
 
-/// 侧边栏纯图标按钮：刷新（顺时针双弧箭头）。
-pub fn refresh_icon(size: f32, color: Hsla) -> impl IntoElement {
+/// 侧边栏纯图标按钮：可平滑旋转的刷新矢量图标。
+pub fn refresh_icon_rot(size: f32, color: Hsla, angle_rad: f32) -> impl IntoElement {
     canvas(
         |bounds, _, _| bounds,
         move |bounds: Bounds<Pixels>, _, window, _| {
@@ -420,19 +420,27 @@ pub fn refresh_icon(size: f32, color: Hsla) -> impl IntoElement {
             let sw = (2.0 * s).max(1.35);
             let cx = ox + side * 0.5;
             let cy = oy + side * 0.5;
-            stroke_arc(window, cx, cy, 7.8 * s, -45.0, 295.0, sw, color);
-            // 箭头尖（右上角 -45° 处）
-            let tx = |v: f32| ox + v * s;
-            let ty = |v: f32| oy + v * s;
-            stroke_line(window, tx(17.5), ty(4.0), tx(17.8), ty(8.2), sw, color);
-            stroke_line(window, tx(13.6), ty(8.2), tx(17.8), ty(8.2), sw, color);
+            let deg_off = angle_rad.to_degrees();
+            stroke_arc(window, cx, cy, 7.8 * s, -45.0 + deg_off, 295.0, sw, color);
+            let (sn, cs) = angle_rad.sin_cos();
+            let rot = |vx: f32, vy: f32| {
+                let dx = (vx - 12.0) * s;
+                let dy = (vy - 12.0) * s;
+                (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs)
+            };
+            let (ax, ay) = rot(17.5, 4.0);
+            let (bx, by) = rot(17.8, 8.2);
+            let (ex, ey) = rot(13.6, 8.2);
+            stroke_line(window, ax, ay, bx, by, sw, color);
+            stroke_line(window, ex, ey, bx, by, sw, color);
         },
     )
     .size(px(size))
 }
 
-/// 侧边栏纯图标按钮：浅色太阳图标。
-pub fn sun_icon(size: f32, color: Hsla) -> impl IntoElement {
+/// 侧边栏纯图标按钮：日月丝滑旋转渐变切换图标（0.0 = 弯月，1.0 = 太阳）。
+pub fn theme_toggle_icon(size: f32, dark_blend: f32, moon_col: Hsla, sun_col: Hsla) -> impl IntoElement {
+    let blend = dark_blend.clamp(0.0, 1.0);
     canvas(
         |bounds, _, _| bounds,
         move |bounds: Bounds<Pixels>, _, window, _| {
@@ -443,43 +451,95 @@ pub fn sun_icon(size: f32, color: Hsla) -> impl IntoElement {
             let sw = (1.95 * s).max(1.3);
             let cx = ox + side * 0.5;
             let cy = oy + side * 0.5;
-            stroke_arc(window, cx, cy, 4.2 * s, 0.0, 360.0, sw, color);
-            for i in 0..8 {
-                let a = (i as f32 * 45.0) * PI / 180.0;
-                let (sn, cs) = a.sin_cos();
-                stroke_line(
+
+            if blend < 0.98 {
+                let mut mc = moon_col;
+                mc.a *= (1.0 - blend).powf(1.2);
+                let rot_deg = blend * 65.0;
+                let rot_rad = rot_deg.to_radians();
+                let (sn, cs) = rot_rad.sin_cos();
+                let dx = 3.4 * s;
+                let dy = -2.6 * s;
+                stroke_arc(window, cx, cy, 7.8 * s, 30.0 + rot_deg, 235.0, sw, mc);
+                stroke_arc(
                     window,
-                    cx + 7.2 * s * cs,
-                    cy + 7.2 * s * sn,
-                    cx + 9.4 * s * cs,
-                    cy + 9.4 * s * sn,
+                    cx + dx * cs - dy * sn,
+                    cy + dx * sn + dy * cs,
+                    6.2 * s,
+                    68.0 + rot_deg,
+                    145.0,
                     sw,
-                    color,
+                    mc,
                 );
+            }
+            if blend > 0.02 {
+                let mut sc = sun_col;
+                sc.a *= blend.powf(1.2);
+                let rot_rad = ((1.0 - blend) * -55.0).to_radians();
+                stroke_arc(window, cx, cy, 4.2 * s, 0.0, 360.0, sw, sc);
+                for i in 0..8 {
+                    let a = (i as f32 * 45.0) * PI / 180.0 + rot_rad;
+                    let (sn, cs) = a.sin_cos();
+                    stroke_line(
+                        window,
+                        cx + 7.2 * s * cs,
+                        cy + 7.2 * s * sn,
+                        cx + 9.4 * s * cs,
+                        cy + 9.4 * s * sn,
+                        sw,
+                        sc,
+                    );
+                }
             }
         },
     )
     .size(px(size))
 }
 
-/// 侧边栏纯图标按钮：深色弯月图标。
-pub fn moon_icon(size: f32, color: Hsla) -> impl IntoElement {
+/// 任务栏预览舞台的 GPU 过程式 Bloom 氛围壁纸（零位图开销、柔光层次丰富）。
+pub fn stage_backdrop(bar_light: bool) -> impl IntoElement {
     canvas(
         |bounds, _, _| bounds,
         move |bounds: Bounds<Pixels>, _, window, _| {
             let ox: f32 = bounds.origin.x.into();
             let oy: f32 = bounds.origin.y.into();
-            let side: f32 = bounds.size.width.min(bounds.size.height).into();
-            let s = side / 24.0;
-            let sw = (2.0 * s).max(1.35);
-            let cx = ox + side * 0.5;
-            let cy = oy + side * 0.5;
-            // 外月牙弧 + 内凹弧
-            stroke_arc(window, cx, cy, 7.8 * s, 30.0, 235.0, sw, color);
-            stroke_arc(window, cx + 3.4 * s, cy - 2.6 * s, 6.2 * s, 68.0, 145.0, sw, color);
+            let w: f32 = bounds.size.width.into();
+            let h: f32 = bounds.size.height.into();
+            if w <= 2.0 || h <= 2.0 {
+                return;
+            }
+            // 多层同心柔光球模拟 macOS Sequoia / Windows 11 Bloom 流体光晕
+            let orbs: &[(f32, f32, f32, u32, f32)] = if bar_light {
+                &[
+                    (0.14, 0.18, 0.52, 0x7EB4FF, 0.28),
+                    (0.52, -0.10, 0.56, 0x9AD8FF, 0.24),
+                    (0.86, 0.22, 0.48, 0xA8B8FF, 0.26),
+                    (0.32, 0.85, 0.42, 0x7CE3D8, 0.18),
+                ]
+            } else {
+                &[
+                    (0.16, 0.15, 0.54, 0x1D4ED8, 0.30),
+                    (0.54, -0.05, 0.58, 0x4338CA, 0.24),
+                    (0.86, 0.25, 0.48, 0x0EA5E9, 0.22),
+                    (0.72, 0.88, 0.44, 0x10B981, 0.14),
+                ]
+            };
+            for &(fx, fy, fr, hex, max_a) in orbs {
+                let cx = ox + w * fx;
+                let cy = oy + h * fy;
+                let max_r = w.max(h) * fr;
+                let layers = 6;
+                for i in 0..layers {
+                    let frac = 1.0 - (i as f32 / layers as f32);
+                    let r = max_r * frac;
+                    let mut col: Hsla = rgb(hex).into();
+                    col.a = max_a / (layers as f32) * (1.25 - frac * 0.45);
+                    fill_circle(window, cx, cy, r, col);
+                }
+            }
         },
     )
-    .size(px(size))
+    .size_full()
 }
 
 /// 侧边栏 SF-Symbol 风格统一矢量导航图标。

@@ -666,25 +666,25 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             0
         }
         WM_WIDGET_LEFT => {
-            ipc_server::open_settings_window();
-            0
-        }
-        WM_WIDGET_RIGHT => {
             if let Some(app) = app_mut(hwnd) {
                 app.show_quick_menu();
             }
             0
         }
+        WM_WIDGET_RIGHT => {
+            ipc_server::open_settings_window();
+            0
+        }
         WM_TRAY_CALLBACK => {
             let ev = (lp as usize) & 0xFFFF;
             if ev == 0x0202 || ev == 0x0400 {
-                // 左键单击托盘图标 -> 打开设置中心
-                ipc_server::open_settings_window();
-            } else if ev == 0x0205 || ev == 0x007B {
-                // 右键托盘图标 -> 极简菜单
+                // 左键单击托盘图标 -> 极简快捷菜单
                 if let Some(app) = app_mut(hwnd) {
                     app.show_quick_menu();
                 }
+            } else if ev == 0x0205 || ev == 0x007B {
+                // 右键托盘图标 -> 直接打开原生 GPUI 设置中心
+                ipc_server::open_settings_window();
             }
             0
         }

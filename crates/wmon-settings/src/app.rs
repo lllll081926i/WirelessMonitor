@@ -1,4 +1,5 @@
-//! Apple macOS Sequoia 极简原生 GPUI 设置中心（零废话、统一圆角、真实可拖拽滑块、120fps 动效）。
+//! Apple macOS Sequoia 原生 GPUI 设置中心
+//! （物理弹簧动效、120fps 精准防空滚平滑滚动、明暗渐变交叉溶解、自绘顶满无边框标题栏）。
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -15,43 +16,109 @@ use wmon_core::ipc::{Command, StateSnapshot};
 use wmon_core::{Anchor, Form, GaugeStyle, PerfProfile, ThemeMode};
 
 use crate::ipc_client::IpcClient;
-use crate::theme::AppleTheme;
+use crate::theme::{mix_hsla, AppleTheme};
 use crate::vectors;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Devices,
-    Appearance,
-    Performance,
-    About,
+// ---------------------------------------------------------------------------
+// 零依赖获取真实系统本地时间（用于任务栏实时预览的时钟与日期）
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+struct WinSystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
 }
 
-impl Tab {
-    const ALL: [Tab; 4] = [Tab::Devices, Tab::Appearance, Tab::Performance, Tab::About];
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetLocalTime(st: *mut WinSystemTime);
+}
 
-    fn label(self) -> &'static str {
-        match self {
-            Tab::Devices => "设备",
-            Tab::Appearance => "外观",
-            Tab::Performance => "性能",
-            Tab::About => "关于",
+fn local_clock_strings() -> (String, String) {
+    let mut st = WinSystemTime {
+        year: 2026,
+        month: 1,
+        day_of_week: 0,
+        day: 1,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe { GetLocalTime(&mut st) };
+    (
+        format!("{:02}:{:02}", st.hour, st.minute),
+        format!("{:04}/{:02}/{:02}", st.year, st.month, st.day),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 物理弹簧求解器与缓动原语（60Hz ~ 240Hz 帧率无关子步积分）
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct Spring {
+    value: f32,
+    target: f32,
+    vel: f32,
+    stiffness: f32,
+    damping: f32,
+}
+
+impl Spring {
+    fn new(initial: f32, stiffness: f32, damping: f32) -> Self {
+        Self {
+            value: initial,
+            target: initial,
+            vel: 0.0,
+            stiffness,
+            damping,
         }
     }
 
-    fn icon_idx(self) -> u8 {
-        match self {
-            Tab::Devices => 0,
-            Tab::Appearance => 1,
-            Tab::Performance => 2,
-            Tab::About => 3,
-        }
+    fn set_target(&mut self, target: f32) {
+        self.target = target;
     }
-}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DragAxis {
-    HOffset,
-    VOffset,
+    fn snap(&mut self, val: f32) {
+        self.value = val;
+        self.target = val;
+        self.vel = 0.0;
+    }
+
+    fn settled(&self) -> bool {
+        (self.target - self.value).abs() < 0.002 && self.vel.abs() < 0.015
+    }
+
+    fn step(&mut self, dt: f32) -> bool {
+        if self.settled() {
+            let changed = self.value != self.target;
+            self.value = self.target;
+            self.vel = 0.0;
+            return changed;
+        }
+        // 子步拆分防止掉帧时弹簧发散
+        let mut rem = dt.clamp(0.001, 0.04);
+        while rem > 0.0 {
+            let h = rem.min(0.008);
+            let force = (self.target - self.value) * self.stiffness;
+            let drag = self.vel * self.damping;
+            self.vel += (force - drag) * h;
+            self.value += self.vel * h;
+            rem -= h;
+        }
+        if self.settled() {
+            self.value = self.target;
+            self.vel = 0.0;
+        }
+        true
+    }
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -66,16 +133,6 @@ fn ease_out_quint(t: f32) -> f32 {
 
 fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t.clamp(0.0, 1.0)
-}
-
-fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
-    let t = t.clamp(0.0, 1.0);
-    Hsla {
-        h: a.h + (b.h - a.h) * t,
-        s: a.s + (b.s - a.s) * t,
-        l: a.l + (b.l - a.l) * t,
-        a: a.a + (b.a - a.a) * t,
-    }
 }
 
 struct Tween {
@@ -106,18 +163,75 @@ impl Tween {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 视图模型
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Devices,
+    Appearance,
+    Performance,
+    About,
+}
+
+impl Tab {
+    const ALL: [Tab; 4] = [Tab::Devices, Tab::Appearance, Tab::Performance, Tab::About];
+
+    fn index(self) -> usize {
+        match self {
+            Tab::Devices => 0,
+            Tab::Appearance => 1,
+            Tab::Performance => 2,
+            Tab::About => 3,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Devices => "设备",
+            Tab::Appearance => "外观",
+            Tab::Performance => "性能",
+            Tab::About => "关于",
+        }
+    }
+
+    fn icon_idx(self) -> u8 {
+        self.index() as u8
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragAxis {
+    HOffset,
+    VOffset,
+}
+
 pub struct SettingsApp {
     ipc: IpcClient,
     snap: StateSnapshot,
     connected: bool,
     tab: Tab,
     expanded_device: Option<String>,
+    expand_tween: Tween,
     ui_dark_override: Option<bool>,
+    /// 明暗主题丝滑交叉溶解弹簧（0.0 = 浅色，1.0 = 深色）。
+    theme_spring: Spring,
+    /// 侧边栏高亮胶囊纵向滑行弹簧（0.0 ~ 3.0）。
+    nav_spring: Spring,
+    /// 所有分段选择器的滑动胶囊弹簧（按 prefix 索引）。
+    seg_springs: HashMap<&'static str, Spring>,
+    /// 水平/垂直偏移滑块平滑弹簧（点击轨道/微调/重置丝滑滑行，拖拽时 1:1 跟手）。
+    h_slider_spring: Spring,
+    v_slider_spring: Spring,
+    /// 刷新按钮矢量图标平滑旋转弹簧（弧度）。
+    refresh_spin: Spring,
     page_enter: Tween,
     toggles: HashMap<String, Tween>,
     pct_tweens: HashMap<String, Tween>,
     scanning_until: Option<Instant>,
     pulse_origin: Instant,
+    last_anim_tick: Option<Instant>,
     /// 交互式滑块轨道屏幕边界（用于实时点击与拖拽）。
     h_track_bounds: Rc<Cell<Bounds<Pixels>>>,
     v_track_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -125,7 +239,6 @@ pub struct SettingsApp {
     /// 120fps 精准平滑滚动引擎（内容未超出时严格锁死 0 滚动，绝不产生空滚）。
     scroll_y: f32,
     scroll_target_y: f32,
-    scroll_last_tick: Option<Instant>,
     scroll_bar_until: Option<Instant>,
     viewport_h: Rc<Cell<f32>>,
     content_h: Rc<Cell<f32>>,
@@ -147,6 +260,10 @@ impl SettingsApp {
             }
         }
 
+        let init_dark = if snap.effective_light { 0.0 } else { 1.0 };
+        let init_h = snap.cfg.h_offset as f32;
+        let init_v = snap.cfg.v_offset as f32;
+
         // 低频 IPC 状态同步循环（平时零重绘，仅在数据变化时唤醒 UI 与动画泵）
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(95)).await;
@@ -160,7 +277,16 @@ impl SettingsApp {
                 if let Some(new_snap) = view.ipc.drain_latest() {
                     if view.snap != new_snap {
                         view.sync_pct_tweens(&new_snap);
+                        let h_changed = new_snap.cfg.h_offset != view.snap.cfg.h_offset;
+                        let v_changed = new_snap.cfg.v_offset != view.snap.cfg.v_offset;
                         view.snap = new_snap;
+                        if view.dragging != Some(DragAxis::HOffset) && h_changed {
+                            view.h_slider_spring.set_target(view.snap.cfg.h_offset as f32);
+                        }
+                        if view.dragging != Some(DragAxis::VOffset) && v_changed {
+                            view.v_slider_spring.set_target(view.snap.cfg.v_offset as f32);
+                        }
+                        view.sync_theme_target();
                         view.scanning_until = None;
                         need_redraw = true;
                     }
@@ -190,18 +316,25 @@ impl SettingsApp {
             connected,
             tab: Tab::Devices,
             expanded_device: None,
+            expand_tween: Tween::new(1.0, 1.0, 1.0),
             ui_dark_override: None,
-            page_enter: Tween::new(0.0, 1.0, 220.0),
+            theme_spring: Spring::new(init_dark, 220.0, 26.0),
+            nav_spring: Spring::new(0.0, 420.0, 34.0),
+            seg_springs: HashMap::new(),
+            h_slider_spring: Spring::new(init_h, 480.0, 36.0),
+            v_slider_spring: Spring::new(init_v, 480.0, 36.0),
+            refresh_spin: Spring::new(0.0, 160.0, 22.0),
+            page_enter: Tween::new(0.0, 1.0, 240.0),
             toggles: HashMap::new(),
             pct_tweens,
             scanning_until: None,
             pulse_origin: Instant::now(),
+            last_anim_tick: None,
             h_track_bounds: Rc::new(Cell::new(Bounds::default())),
             v_track_bounds: Rc::new(Cell::new(Bounds::default())),
             dragging: None,
             scroll_y: 0.0,
             scroll_target_y: 0.0,
-            scroll_last_tick: None,
             scroll_bar_until: None,
             viewport_h: Rc::new(Cell::new(0.0)),
             content_h: Rc::new(Cell::new(0.0)),
@@ -212,31 +345,60 @@ impl SettingsApp {
         this
     }
 
-    /// 0ms 零延迟启动的 120fps（8ms）按需动画与平滑滚动泵，静止后自动退出释放 CPU。
+    fn target_dark(&self) -> bool {
+        self.ui_dark_override.unwrap_or(!self.snap.effective_light)
+    }
+
+    fn sync_theme_target(&mut self) {
+        self.theme_spring
+            .set_target(if self.target_dark() { 1.0 } else { 0.0 });
+    }
+
+    /// 0ms 零延迟启动的 120fps（8ms）按需物理弹簧与平滑滚动泵，静止后自动退出 0% 占用。
     fn ensure_anim_loop(&mut self, cx: &mut Context<Self>) {
         if self.anim_loop_running {
             return;
         }
         self.anim_loop_running = true;
+        self.last_anim_tick = Some(Instant::now());
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(8)).await;
             let keep_going = this
                 .update(cx, |view, cx| {
-                    let scroll_moved = view.step_smooth_scroll();
+                    let now = Instant::now();
+                    let dt = view
+                        .last_anim_tick
+                        .map(|t| now.duration_since(t).as_secs_f32())
+                        .unwrap_or(0.008)
+                        .clamp(0.001, 0.04);
+                    view.last_anim_tick = Some(now);
+
+                    let mut moved = view.step_smooth_scroll(dt);
+                    moved |= view.theme_spring.step(dt);
+                    moved |= view.nav_spring.step(dt);
+                    moved |= view.h_slider_spring.step(dt);
+                    moved |= view.v_slider_spring.step(dt);
+                    if view.scanning_until.is_some() {
+                        view.refresh_spin.target += dt * std::f32::consts::TAU * 1.15;
+                    }
+                    moved |= view.refresh_spin.step(dt);
+                    for sp in view.seg_springs.values_mut() {
+                        moved |= sp.step(dt);
+                    }
                     view.prune_finished_tweens();
                     if let Some(until) = view.scroll_bar_until {
-                        if Instant::now() >= until {
+                        if now >= until {
                             view.scroll_bar_until = None;
-                            cx.notify();
+                            moved = true;
                         }
                     }
                     let active = view.has_active_animation();
-                    if scroll_moved || active {
+                    if moved || active {
                         cx.notify();
                     }
                     if !active {
                         view.anim_loop_running = false;
-                        view.scroll_last_tick = None;
+                        view.last_anim_tick = None;
                     }
                     active
                 })
@@ -260,13 +422,12 @@ impl SettingsApp {
         if overflow <= 1.5 { 0.0 } else { overflow }
     }
 
-    fn step_smooth_scroll(&mut self) -> bool {
+    fn step_smooth_scroll(&mut self, dt: f32) -> bool {
         let max_s = self.max_scroll();
         if max_s <= 0.0 {
             let changed = self.scroll_y != 0.0 || self.scroll_target_y != 0.0;
             self.scroll_y = 0.0;
             self.scroll_target_y = 0.0;
-            self.scroll_last_tick = None;
             return changed;
         }
         self.scroll_target_y = self.scroll_target_y.clamp(0.0, max_s);
@@ -274,17 +435,8 @@ impl SettingsApp {
         if diff.abs() < 0.35 {
             let changed = self.scroll_y != self.scroll_target_y;
             self.scroll_y = self.scroll_target_y;
-            self.scroll_last_tick = None;
             return changed;
         }
-        let now = Instant::now();
-        let dt = self
-            .scroll_last_tick
-            .map(|t| now.duration_since(t).as_secs_f32())
-            .unwrap_or(0.008)
-            .clamp(0.001, 0.04);
-        self.scroll_last_tick = Some(now);
-        // 临界阻尼指数插值：跟手迅捷、减速丝滑、无过冲回弹
         let alpha = 1.0 - (-dt * 20.0).exp();
         self.scroll_y = (self.scroll_y + diff * alpha).clamp(0.0, max_s);
         true
@@ -293,7 +445,6 @@ impl SettingsApp {
     fn on_wheel(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) {
         let max_s = self.max_scroll();
         if max_s <= 0.0 {
-            // 页面已经完整显示，绝对禁止任何滚动或多余重绘
             return;
         }
         let step = match ev.delta {
@@ -310,12 +461,10 @@ impl SettingsApp {
             return;
         }
         self.scroll_target_y = next_target;
-        // 精确触控板输入直接高速跟手，离散滚轮走 120fps 指数缓动
         if matches!(ev.delta, ScrollDelta::Pixels(_)) {
             self.scroll_y = (self.scroll_y + (next_target - self.scroll_y) * 0.55).clamp(0.0, max_s);
         }
         self.scroll_bar_until = Some(Instant::now() + Duration::from_millis(750));
-        self.scroll_last_tick = Some(Instant::now());
         self.ensure_anim_loop(cx);
         cx.notify();
     }
@@ -325,9 +474,17 @@ impl SettingsApp {
             || self.scanning_until.is_some();
         let scrolling = (self.scroll_target_y - self.scroll_y).abs() >= 0.35
             || self.scroll_bar_until.is_some();
+        let springs_busy = !self.theme_spring.settled()
+            || !self.nav_spring.settled()
+            || !self.h_slider_spring.settled()
+            || !self.v_slider_spring.settled()
+            || !self.refresh_spin.settled()
+            || self.seg_springs.values().any(|s| !s.settled());
         live_pulse
             || scrolling
+            || springs_busy
             || !self.page_enter.done()
+            || !self.expand_tween.done()
             || self.toggles.values().any(|t| !t.done())
             || self.pct_tweens.values().any(|t| !t.done())
     }
@@ -376,7 +533,23 @@ impl SettingsApp {
     fn animate_toggle(&mut self, id: &str, from_on: bool, to_on: bool, cx: &mut Context<Self>) {
         let cur = self.toggle_progress(id, from_on);
         self.toggles
-            .insert(id.to_string(), Tween::new(cur, if to_on { 1.0 } else { 0.0 }, 185.0));
+            .insert(id.to_string(), Tween::new(cur, if to_on { 1.0 } else { 0.0 }, 200.0));
+        self.ensure_anim_loop(cx);
+    }
+
+    fn seg_position(&self, key: &'static str, active_idx: usize) -> f32 {
+        self.seg_springs
+            .get(key)
+            .map(|s| s.value)
+            .unwrap_or(active_idx as f32)
+    }
+
+    fn animate_segment(&mut self, key: &'static str, from_idx: usize, to_idx: usize, cx: &mut Context<Self>) {
+        let sp = self
+            .seg_springs
+            .entry(key)
+            .or_insert_with(|| Spring::new(from_idx as f32, 520.0, 36.0));
+        sp.set_target(to_idx as f32);
         self.ensure_anim_loop(cx);
     }
 
@@ -386,19 +559,18 @@ impl SettingsApp {
     }
 
     fn theme(&self) -> AppleTheme {
-        let dark = self.ui_dark_override.unwrap_or(!self.snap.effective_light);
-        AppleTheme::from_dark(dark)
+        AppleTheme::blended(self.theme_spring.value)
     }
 
     fn switch_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.tab = tab;
+            self.nav_spring.set_target(tab.index() as f32);
             self.scroll_y = 0.0;
             self.scroll_target_y = 0.0;
-            self.scroll_last_tick = None;
             self.scroll_bar_until = None;
             self.content_h.set(0.0);
-            self.page_enter = Tween::new(0.0, 1.0, 210.0);
+            self.page_enter = Tween::new(0.0, 1.0, 230.0);
             self.ensure_anim_loop(cx);
             cx.notify();
         }
@@ -408,8 +580,22 @@ impl SettingsApp {
         match &cmd {
             Command::SetAnchor(a) => self.snap.cfg.anchor = *a,
             Command::SetOffset(h, v) => {
-                self.snap.cfg.h_offset = (*h).clamp(-100, 100);
-                self.snap.cfg.v_offset = (*v).clamp(-16, 16);
+                let hc = (*h).clamp(-100, 100);
+                let vc = (*v).clamp(-16, 16);
+                self.snap.cfg.h_offset = hc;
+                self.snap.cfg.v_offset = vc;
+                if self.dragging == Some(DragAxis::HOffset) {
+                    self.h_slider_spring.snap(hc as f32);
+                } else {
+                    self.h_slider_spring.set_target(hc as f32);
+                    self.ensure_anim_loop(cx);
+                }
+                if self.dragging == Some(DragAxis::VOffset) {
+                    self.v_slider_spring.snap(vc as f32);
+                } else {
+                    self.v_slider_spring.set_target(vc as f32);
+                    self.ensure_anim_loop(cx);
+                }
             }
             Command::SetGauge(g) => self.snap.cfg.gauge = *g,
             Command::SetMaxShown(n) => self.snap.cfg.max_shown = *n,
@@ -420,6 +606,8 @@ impl SettingsApp {
                     ThemeMode::Dark => self.snap.effective_light = false,
                     ThemeMode::Auto => {}
                 }
+                self.sync_theme_target();
+                self.ensure_anim_loop(cx);
             }
             Command::SetPerf(p) => {
                 self.snap.cfg.perf_profile = *p;
@@ -457,7 +645,8 @@ impl SettingsApp {
                 }
             }
             Command::PollNow => {
-                self.scanning_until = Some(Instant::now() + Duration::from_millis(1000));
+                self.scanning_until = Some(Instant::now() + Duration::from_millis(950));
+                self.refresh_spin.target += std::f32::consts::TAU;
                 self.ensure_anim_loop(cx);
             }
             Command::QuitDaemon => {}
@@ -475,8 +664,9 @@ impl SettingsApp {
         if w <= 1.0 {
             return;
         }
-        let x: f32 = (mouse_x - bounds.origin.x).into();
-        let frac = (x / w).clamp(0.0, 1.0);
+        let ox: f32 = bounds.origin.x.into();
+        let mx: f32 = mouse_x.into();
+        let frac = ((mx - ox) / w).clamp(0.0, 1.0);
         let val = (min as f32 + frac * (max - min) as f32).round() as i32;
         match axis {
             DragAxis::HOffset if val != self.snap.cfg.h_offset => {
@@ -490,25 +680,44 @@ impl SettingsApp {
     }
 
     // -----------------------------------------------------------------------
-    // 统一极简 Apple HIG 组件
+    // 统一极简 Apple HIG + 物理微交互组件
     // -----------------------------------------------------------------------
 
+    /// 双层质感投影（贴底接触阴影 + 柔和漫反射环境光）
     fn card_shadow(t: AppleTheme) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color: if t.dark { rgba(0x00000048).into() } else { rgba(0x0F172A0E).into() },
-            offset: point(px(0.0), px(2.0)),
-            blur_radius: px(10.0),
-            spread_radius: px(0.0),
-        }]
+        let contact = mix_hsla(rgba(0x0F172A0B).into(), rgba(0x00000038).into(), t.dark_blend);
+        let ambient = mix_hsla(rgba(0x0F172A12).into(), rgba(0x00000055).into(), t.dark_blend);
+        vec![
+            BoxShadow {
+                color: contact,
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.0),
+                spread_radius: px(0.0),
+            },
+            BoxShadow {
+                color: ambient,
+                offset: point(px(0.0), px(5.0)),
+                blur_radius: px(16.0),
+                spread_radius: px(-2.0),
+            },
+        ]
     }
 
     fn thumb_shadow() -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color: rgba(0x00000032).into(),
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(3.0),
-            spread_radius: px(0.0),
-        }]
+        vec![
+            BoxShadow {
+                color: rgba(0x00000022).into(),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.0),
+                spread_radius: px(0.0),
+            },
+            BoxShadow {
+                color: rgba(0x0000001C).into(),
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(5.0),
+                spread_radius: px(0.0),
+            },
+        ]
     }
 
     fn card(&self, t: AppleTheme) -> gpui::Div {
@@ -527,7 +736,7 @@ impl SettingsApp {
 
     fn page_title(&self, title: &str, t: AppleTheme) -> impl IntoElement {
         div()
-            .text_size(px(21.0))
+            .text_size(px(22.0))
             .font_weight(FontWeight::BOLD)
             .text_color(t.text_primary)
             .child(title.to_string())
@@ -543,16 +752,14 @@ impl SettingsApp {
             .child(text.to_string())
     }
 
-    fn pill_toggle(
-        &self,
-        id: &'static str,
-        on: bool,
-        t: AppleTheme,
-        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let p = self.toggle_progress(id, on);
-        let track_col = lerp_hsla(t.toggle_off, rgb(0x30D158).into(), p);
+    /// iOS / macOS 质感胶囊开关：带轨迹平滑滑行 + 中途微微拉长形变手感
+    fn render_toggle_body(&self, id: String, on: bool, t: AppleTheme) -> gpui::Stateful<gpui::Div> {
+        let p = self.toggle_progress(&id, on);
+        let track_col = mix_hsla(t.toggle_off, rgb(0x30D158).into(), p);
+        // 中途形变拉伸（20px -> 23px -> 20px），模拟原生 Apple 开关弹性手感
+        let stretch = (p * std::f32::consts::PI).sin() * 3.0;
+        let thumb_w = 20.0 + stretch;
+        let thumb_ml = (p * (38.0 - thumb_w)).clamp(0.0, 18.0);
         div()
             .id(SharedString::from(id))
             .w(px(42.0))
@@ -563,18 +770,30 @@ impl SettingsApp {
             .flex()
             .items_center()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, w, cx| {
-                this.animate_toggle(id, on, !on, cx);
-                on_click(this, w, cx);
-            }))
             .child(
                 div()
-                    .ml(px(p * 18.0))
-                    .size(px(20.0))
+                    .ml(px(thumb_ml))
+                    .w(px(thumb_w))
+                    .h(px(20.0))
                     .rounded(px(10.0))
                     .bg(rgb(0xFFFFFF))
                     .shadow(Self::thumb_shadow()),
             )
+    }
+
+    fn pill_toggle(
+        &self,
+        id: &'static str,
+        on: bool,
+        t: AppleTheme,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.render_toggle_body(id.to_string(), on, t)
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.animate_toggle(id, on, !on, cx);
+                on_click(this, w, cx);
+            }))
     }
 
     fn dynamic_pill_toggle(
@@ -585,31 +804,12 @@ impl SettingsApp {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let p = self.toggle_progress(&id, on);
-        let track_col = lerp_hsla(t.toggle_off, rgb(0x30D158).into(), p);
         let id_anim = id.clone();
-        div()
-            .id(SharedString::from(id))
-            .w(px(42.0))
-            .h(px(24.0))
-            .rounded(px(12.0))
-            .bg(track_col)
-            .p(px(2.0))
-            .flex()
-            .items_center()
-            .cursor_pointer()
+        self.render_toggle_body(id, on, t)
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.animate_toggle(&id_anim, on, !on, cx);
                 on_click(this, w, cx);
             }))
-            .child(
-                div()
-                    .ml(px(p * 18.0))
-                    .size(px(20.0))
-                    .rounded(px(10.0))
-                    .bg(rgb(0xFFFFFF))
-                    .shadow(Self::thumb_shadow()),
-            )
     }
 
     fn setting_row(&self, title: &str, right: impl IntoElement, t: AppleTheme) -> impl IntoElement {
@@ -631,48 +831,76 @@ impl SettingsApp {
             .child(right)
     }
 
+    /// Apple 滑动胶囊分段控件：等宽布局 + 物理弹簧实时滑行的高亮悬浮胶囊。
+    #[allow(clippy::too_many_arguments)]
     fn segmented<T: Copy + PartialEq + 'static>(
         &self,
         prefix: &'static str,
+        cell_w: f32,
         options: &[(T, &'static str)],
         current: T,
         t: AppleTheme,
         on_select: impl Fn(&mut Self, T, &mut Context<Self>) + Copy + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut bar = div()
-            .p(px(3.0))
-            .rounded(px(9.0))
-            .bg(t.segment_bg)
-            .flex()
-            .items_center()
-            .gap(px(2.0));
+        let count = options.len().max(1);
+        let active_idx = options
+            .iter()
+            .position(|(v, _)| *v == current)
+            .unwrap_or(0);
+        let slide_idx = self.seg_position(prefix, active_idx).clamp(0.0, (count - 1) as f32);
+        let total_w = cell_w * count as f32;
+
+        let mut cells = div().relative().w(px(total_w)).h(px(26.0)).flex().items_center();
+
+        // 底层绝对定位的物理滑行高亮胶囊
+        cells = cells.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(slide_idx * cell_w))
+                .w(px(cell_w))
+                .rounded(px(6.5))
+                .bg(t.segment_active)
+                .border_1()
+                .border_color(t.card_border)
+                .shadow(Self::thumb_shadow()),
+        );
 
         for (idx, (val, label)) in options.iter().enumerate() {
             let val = *val;
-            let active = val == current;
-            bar = bar.child(
+            let active = idx == active_idx;
+            let dist = (slide_idx - idx as f32).abs().clamp(0.0, 1.0);
+            let txt_col = mix_hsla(t.text_primary, t.text_secondary, dist);
+            cells = cells.child(
                 div()
                     .id(SharedString::from(format!("{prefix}-{idx}")))
-                    .px(px(10.5))
-                    .py(px(4.5))
+                    .w(px(cell_w))
+                    .h_full()
                     .rounded(px(6.5))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .text_size(px(12.0))
                     .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .text_color(if active { t.text_primary } else { t.text_secondary })
-                    .when(active, |el| {
-                        el.bg(t.segment_active)
-                            .border_1()
-                            .border_color(t.card_border)
-                            .shadow(Self::thumb_shadow())
-                    })
-                    .when(!active, |el| el.hover(move |s| s.bg(t.hover_bg)))
+                    .text_color(txt_col)
+                    .when(!active, |el| el.hover(move |s| s.text_color(t.text_primary)))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| on_select(this, val, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.animate_segment(prefix, active_idx, idx, cx);
+                        on_select(this, val, cx);
+                    }))
                     .child(*label),
             );
         }
-        bar
+
+        div()
+            .w(px(total_w + 6.0))
+            .p(px(3.0))
+            .rounded(px(9.5))
+            .bg(t.segment_bg)
+            .child(cells)
     }
 
     fn progress_bar(&self, frac: f32, fill: Hsla, height: f32, t: AppleTheme) -> impl IntoElement {
@@ -692,7 +920,7 @@ impl SettingsApp {
             )
     }
 
-    /// 真实可点击 + 按住拖拽的 Apple 滑块组件（带圆形白色阴影滑块钮 + 精细 ± 微调 + 重置）。
+    /// 真实可点击 + 全窗口防脱手拖拽的 Apple 物理弹簧滑块（拖拽时亮起柔和蓝色光环 + 数值高亮）。
     #[allow(clippy::too_many_arguments)]
     fn interactive_slider(
         &self,
@@ -706,9 +934,14 @@ impl SettingsApp {
         on_step: impl Fn(&mut Self, i32, &mut Context<Self>) + Copy + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        const RAIL_W: f32 = 156.0;
+        const RAIL_W: f32 = 158.0;
         const THUMB: f32 = 16.0;
-        let frac = ((value - min) as f32 / (max - min).max(1) as f32).clamp(0.0, 1.0);
+        let is_dragging = self.dragging == Some(axis);
+        let anim_val = match axis {
+            DragAxis::HOffset => self.h_slider_spring.value,
+            DragAxis::VOffset => self.v_slider_spring.value,
+        };
+        let frac = ((anim_val - min as f32) / (max - min).max(1) as f32).clamp(0.0, 1.0);
         let fill_w = (frac * RAIL_W).max(0.0);
         let thumb_x = (frac * (RAIL_W - THUMB)).clamp(0.0, RAIL_W - THUMB);
         let bounds_cell = match axis {
@@ -720,8 +953,10 @@ impl SettingsApp {
             div()
                 .id(SharedString::from(id))
                 .size(px(24.0))
-                .rounded(px(6.5))
+                .rounded(px(7.0))
                 .bg(t.chip_bg)
+                .border_1()
+                .border_color(rgba(0x00000000))
                 .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.text_primary)
@@ -729,7 +964,7 @@ impl SettingsApp {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(move |s| s.bg(t.hover_bg))
+                .hover(move |s| s.bg(t.hover_bg).border_color(t.card_hover_border))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     on_step(this, target.clamp(min, max), cx);
                 }))
@@ -741,13 +976,12 @@ impl SettingsApp {
             .items_center()
             .gap(px(8.0))
             .child(small_btn(format!("{prefix}-dec"), "−", value - 1))
-            // 可点击 + 可按住拖拽的滑块轨道
             .child(
                 div()
                     .id(SharedString::from(format!("{prefix}-rail")))
                     .relative()
                     .w(px(RAIL_W))
-                    .h(px(24.0))
+                    .h(px(26.0))
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -756,18 +990,9 @@ impl SettingsApp {
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             this.dragging = Some(axis);
                             this.apply_slider_x(axis, ev.position.x, cx);
+                            cx.notify();
                         }),
                     )
-                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                        if this.dragging == Some(axis) {
-                            if ev.pressed_button == Some(MouseButton::Left) {
-                                this.apply_slider_x(axis, ev.position.x, cx);
-                            } else {
-                                this.dragging = None;
-                            }
-                        }
-                    }))
-                    // 透明几何探针：每帧捕获精确屏幕边界供点击/拖拽换算
                     .child(
                         canvas(
                             move |bounds, _, _| {
@@ -794,17 +1019,35 @@ impl SettingsApp {
                                     .bg(t.accent),
                             ),
                     )
+                    // 拖拽激活时的柔和蓝色聚焦光晕
+                    .when(is_dragging, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(px(thumb_x - 5.0))
+                                .top(px(0.0))
+                                .size(px(THUMB + 10.0))
+                                .rounded(px((THUMB + 10.0) * 0.5))
+                                .bg(t.accent_glow),
+                        )
+                    })
                     // 圆形白色带阴影滑块钮
                     .child(
                         div()
                             .absolute()
                             .left(px(thumb_x))
-                            .top(px(4.0))
+                            .top(px(5.0))
                             .size(px(THUMB))
                             .rounded(px(THUMB * 0.5))
                             .bg(rgb(0xFFFFFF))
                             .border_1()
-                            .border_color(if t.dark { rgba(0x00000030) } else { rgba(0x00000018) })
+                            .border_color(if is_dragging {
+                                t.accent
+                            } else if t.dark {
+                                rgba(0x00000030).into()
+                            } else {
+                                rgba(0x00000018).into()
+                            })
                             .shadow(Self::thumb_shadow()),
                     ),
             )
@@ -814,11 +1057,12 @@ impl SettingsApp {
                     .w(px(38.0))
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text_secondary)
+                    .text_color(if is_dragging { t.accent } else { t.text_secondary })
                     .flex()
                     .justify_end()
                     .child(format!("{value:+}")),
             )
+            // 固定宽度重置槽，防止拖过默认值时轨道跳动
             .child(
                 div()
                     .w(px(38.0))
@@ -836,6 +1080,7 @@ impl SettingsApp {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.accent)
                                 .cursor_pointer()
+                                .hover(move |s| s.bg(t.accent_glow))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     on_step(this, default_val, cx)
                                 }))
@@ -856,7 +1101,7 @@ impl SettingsApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let maximized = window.is_maximized();
-        let cap_hover = if t.dark { rgba(0xFFFFFF18) } else { rgba(0x0000000E) };
+        let cap_hover = mix_hsla(rgba(0x0000000E).into(), rgba(0xFFFFFF18).into(), t.dark_blend);
         let close_icon_col: Hsla = if self.close_hovered {
             rgb(0xFFFFFF).into()
         } else {
@@ -934,7 +1179,7 @@ impl SettingsApp {
     }
 
     // -----------------------------------------------------------------------
-    // 侧边栏（精简顶部单 Logo、去掉后台运行中状态盒、纯图标刷新+明暗切换）
+    // 侧边栏（物理弹簧滑行指示胶囊 + 唯一品牌标头 + 可旋转纯图标刷新/日月按钮）
     // -----------------------------------------------------------------------
 
     fn render_sidebar(
@@ -943,29 +1188,63 @@ impl SettingsApp {
         t: AppleTheme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        const NAV_ROW_H: f32 = 38.0;
+        const NAV_GAP: f32 = 4.0;
+        const NAV_STRIDE: f32 = NAV_ROW_H + NAV_GAP;
+
         let maximized = window.is_maximized();
         let online_count = self.snap.devices.iter().filter(|d| d.online).count();
-        let is_dark = t.dark;
+        let target_dark = self.target_dark();
         let scanning = self.scanning_until.is_some();
+        let nav_pos = self.nav_spring.value.clamp(0.0, 3.0);
 
-        let mut nav = div().flex().flex_col().gap(px(4.0)).px(px(12.0));
+        let mut nav = div()
+            .relative()
+            .mx(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(NAV_GAP))
+            // 物理弹簧滑行的磨砂选中高亮底板 + 左侧发光竖条
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(nav_pos * NAV_STRIDE))
+                    .h(px(NAV_ROW_H))
+                    .rounded(px(9.5))
+                    .bg(t.nav_active_bg)
+                    .border_1()
+                    .border_color(t.nav_active_border)
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .ml(px(3.0))
+                            .w(px(3.0))
+                            .h(px(16.0))
+                            .rounded(px(1.5))
+                            .bg(t.accent),
+                    ),
+            );
+
         for tab in Tab::ALL {
             let active = self.tab == tab;
+            let dist = (nav_pos - tab.index() as f32).abs().clamp(0.0, 1.0);
+            let icon_col = mix_hsla(t.accent, t.text_secondary, dist);
+            let text_col = mix_hsla(t.accent, t.text_primary, dist);
+
             nav = nav.child(
                 div()
                     .id(SharedString::from(format!("nav-{}", tab.icon_idx())))
-                    .px(px(12.0))
-                    .py(px(9.0))
-                    .rounded(px(9.0))
+                    .h(px(NAV_ROW_H))
+                    .pl(px(14.0))
+                    .pr(px(11.0))
+                    .rounded(px(9.5))
                     .flex()
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
-                    .when(active, |el| {
-                        el.bg(t.nav_active_bg)
-                            .border_1()
-                            .border_color(if t.dark { rgba(0x0A84FF40) } else { rgba(0x007AFF30) })
-                    })
                     .when(!active, |el| el.hover(move |s| s.bg(t.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| this.switch_tab(tab, cx)))
                     .child(
@@ -973,11 +1252,7 @@ impl SettingsApp {
                             .flex()
                             .items_center()
                             .gap(px(10.0))
-                            .child(vectors::nav_icon(
-                                tab.icon_idx(),
-                                16.0,
-                                if active { t.accent } else { t.text_secondary },
-                            ))
+                            .child(vectors::nav_icon(tab.icon_idx(), 16.0, icon_col))
                             .child(
                                 div()
                                     .text_size(px(13.5))
@@ -986,7 +1261,7 @@ impl SettingsApp {
                                     } else {
                                         FontWeight::MEDIUM
                                     })
-                                    .text_color(if active { t.accent } else { t.text_primary })
+                                    .text_color(text_col)
                                     .child(tab.label()),
                             ),
                     )
@@ -996,10 +1271,10 @@ impl SettingsApp {
                                 .px(px(7.0))
                                 .py(px(1.5))
                                 .rounded(px(10.0))
-                                .bg(if active { t.accent } else { t.chip_bg })
+                                .bg(mix_hsla(t.accent, t.chip_bg, dist))
                                 .text_size(px(10.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if active { rgb(0xFFFFFF).into() } else { t.text_secondary })
+                                .text_color(mix_hsla(rgb(0xFFFFFF).into(), t.text_secondary, dist))
                                 .child(online_count.to_string()),
                         )
                     }),
@@ -1048,7 +1323,7 @@ impl SettingsApp {
                     )
                     .child(nav),
             )
-            // 底部仅保留两枚极简纯图标按钮（刷新 + 明暗主题），零文字杂音
+            // 底部两枚极简纯图标按钮（可旋转刷新 + 日月交叉溶解明暗切换）
             .child(
                 div()
                     .px(px(14.0))
@@ -1060,25 +1335,30 @@ impl SettingsApp {
                             .id("btn-sidebar-refresh")
                             .flex_1()
                             .h(px(36.0))
-                            .rounded(px(9.0))
+                            .rounded(px(9.5))
                             .bg(if scanning { t.green_soft } else { t.card_bg })
                             .border_1()
                             .border_color(if scanning { t.green_bright } else { t.card_border })
+                            .shadow(Self::thumb_shadow())
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(move |s| s.bg(t.hover_bg))
+                            .hover(move |s| s.border_color(t.card_hover_border))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.connected {
                                     this.dispatch(Command::PollNow, cx);
                                 } else {
+                                    this.refresh_spin.target += std::f32::consts::TAU;
+                                    this.ensure_anim_loop(cx);
                                     IpcClient::launch_daemon();
+                                    cx.notify();
                                 }
                             }))
-                            .child(vectors::refresh_icon(
+                            .child(vectors::refresh_icon_rot(
                                 16.0,
                                 if scanning { t.green } else { t.text_primary },
+                                self.refresh_spin.value,
                             )),
                     )
                     .child(
@@ -1086,40 +1366,45 @@ impl SettingsApp {
                             .id("btn-sidebar-theme")
                             .flex_1()
                             .h(px(36.0))
-                            .rounded(px(9.0))
+                            .rounded(px(9.5))
                             .bg(t.card_bg)
                             .border_1()
                             .border_color(t.card_border)
+                            .shadow(Self::thumb_shadow())
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(move |s| s.bg(t.hover_bg))
+                            .hover(move |s| s.border_color(t.card_hover_border))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ui_dark_override = Some(!is_dark);
+                                this.ui_dark_override = Some(!target_dark);
+                                this.sync_theme_target();
+                                this.ensure_anim_loop(cx);
                                 cx.notify();
                             }))
-                            .child(if is_dark {
-                                vectors::sun_icon(16.0, t.amber).into_any_element()
-                            } else {
-                                vectors::moon_icon(16.0, t.text_primary).into_any_element()
-                            }),
+                            .child(vectors::theme_toggle_icon(
+                                16.0,
+                                t.dark_blend,
+                                t.text_primary,
+                                t.amber,
+                            )),
                     ),
             )
     }
 
     // -----------------------------------------------------------------------
-    // 任务栏实时预览（四周边角完全一致 + 实时跟随偏移滑块 + 零多余文字标签）
+    // 任务栏实时预览（GPU Bloom 流体壁纸 + 真实本地时钟 + 弹簧偏移联动）
     // -----------------------------------------------------------------------
 
     fn render_live_stage(&self, show_style_bar: bool, t: AppleTheme, cx: &mut Context<Self>) -> impl IntoElement {
         let bar_light = self.snap.effective_light;
-        let bar_bg: Hsla = if bar_light { rgba(0xF5F7FBEE).into() } else { rgba(0x16181FEE).into() };
-        let bar_border: Hsla = if bar_light { rgba(0xCBD5E199).into() } else { rgba(0xFFFFFF22).into() };
-        let bar_fg: Hsla = if bar_light { rgb(0x1A1A1A).into() } else { rgb(0xFFFFFF).into() };
+        let bar_bg: Hsla = if bar_light { rgba(0xF8FAFCDE).into() } else { rgba(0x161922DD).into() };
+        let bar_border: Hsla = if bar_light { rgba(0xFFFFFFB8).into() } else { rgba(0xFFFFFF1E).into() };
+        let bar_fg: Hsla = if bar_light { rgb(0x16181D).into() } else { rgb(0xF8FAFC).into() };
         let bar_charge: Hsla = if bar_light { rgb(0x1E8E3E).into() } else { rgb(0x30D158).into() };
         let bar_low: Hsla = if bar_light { rgb(0xD70015).into() } else { rgb(0xFF453A).into() };
         let pulse = self.pulse_factor();
+        let (clock_hm, clock_ymd) = local_clock_strings();
 
         let sample_devices: Vec<(Form, Option<u8>, bool, bool)> = if self.snap.devices.is_empty() {
             vec![
@@ -1145,9 +1430,9 @@ impl SettingsApp {
                 .collect()
         };
 
-        // 把真实 h_offset / v_offset 等比映射到预览胶囊上，拖动滑块肉眼可见实时移动
-        let h_shift = (self.snap.cfg.h_offset as f32 * 0.45).clamp(-48.0, 48.0);
-        let v_shift = (self.snap.cfg.v_offset as f32 * 0.4).clamp(-6.0, 6.0);
+        // 使用弹簧实时位置映射预览胶囊位移，拖滑块或点重置都能丝滑移动
+        let h_shift = (self.h_slider_spring.value * 0.45).clamp(-48.0, 48.0);
+        let v_shift = (self.v_slider_spring.value * 0.4).clamp(-6.0, 6.0);
 
         let mut pill = div()
             .ml(px(h_shift.max(0.0)))
@@ -1157,9 +1442,9 @@ impl SettingsApp {
             .px(px(11.0))
             .py(px(6.0))
             .rounded(px(8.0))
-            .bg(if bar_light { rgba(0x0000000D) } else { rgba(0xFFFFFF16) })
+            .bg(if bar_light { rgba(0x0F172A0D) } else { rgba(0xFFFFFF14) })
             .border_1()
-            .border_color(if bar_light { rgba(0x00000016) } else { rgba(0xFFFFFF24) })
+            .border_color(if bar_light { rgba(0x0F172A16) } else { rgba(0xFFFFFF22) })
             .flex()
             .items_center()
             .gap(px(11.0));
@@ -1213,7 +1498,6 @@ impl SettingsApp {
             Anchor::Tray => div().justify_end(),
         };
 
-        // 统一四周边角：外卡 p(14px) rounded(14px)，内部壁纸舞台独立 rounded(10px) 四角完全一致
         self.card(t)
             .p(px(14.0))
             .flex()
@@ -1234,6 +1518,7 @@ impl SettingsApp {
                         )
                         .child(self.segmented(
                             "stage-style",
+                            48.0,
                             &[
                                 (GaugeStyle::Text, "文字"),
                                 (GaugeStyle::Ring, "圆环"),
@@ -1248,68 +1533,85 @@ impl SettingsApp {
             })
             .child(
                 div()
+                    .relative()
                     .w_full()
                     .rounded(px(10.0))
-                    .bg(if bar_light { t.stage_sky_top } else { rgb(0x131C30).into() })
-                    .pt(px(22.0))
-                    .px(px(14.0))
-                    .pb(px(14.0))
+                    .overflow_hidden()
+                    .bg(if bar_light { rgb(0xDCE8FA) } else { rgb(0x0D1426) })
+                    .border_1()
+                    .border_color(if bar_light { rgba(0x007AFF1A) } else { rgba(0xFFFFFF12) })
+                    // GPU 过程式 Bloom 柔光流体壁纸层
                     .child(
                         div()
+                            .absolute()
+                            .inset_0()
+                            .child(vectors::stage_backdrop(bar_light)),
+                    )
+                    // 悬浮毛玻璃任务栏模拟条
+                    .child(
+                        div()
+                            .relative()
                             .w_full()
-                            .h(px(48.0))
+                            .pt(px(22.0))
                             .px(px(14.0))
-                            .rounded(px(10.0))
-                            .bg(bar_bg)
-                            .border_1()
-                            .border_color(bar_border)
-                            .shadow(Self::card_shadow(t))
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                            .pb(px(14.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(div().size(px(16.0)).rounded(px(4.0)).bg(t.accent))
-                                    .child(
-                                        div()
-                                            .w(px(48.0))
-                                            .h(px(13.0))
-                                            .rounded(px(6.5))
-                                            .bg(if bar_light { rgba(0x00000010) } else { rgba(0xFFFFFF12) }),
-                                    ),
-                            )
-                            .child(
-                                align
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .px(px(12.0))
-                                    .overflow_hidden()
-                                    .child(pill),
-                            )
-                            .child(
-                                div()
-                                    .pl(px(12.0))
-                                    .border_l_1()
+                                    .w_full()
+                                    .h(px(48.0))
+                                    .px(px(14.0))
+                                    .rounded(px(10.0))
+                                    .bg(bar_bg)
+                                    .border_1()
                                     .border_color(bar_border)
+                                    .shadow(Self::card_shadow(t))
                                     .flex()
-                                    .flex_col()
-                                    .items_end()
+                                    .items_center()
+                                    .justify_between()
                                     .child(
                                         div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(bar_fg)
-                                            .child("18:45"),
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(div().size(px(16.0)).rounded(px(4.5)).bg(t.accent))
+                                            .child(
+                                                div()
+                                                    .w(px(46.0))
+                                                    .h(px(12.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(if bar_light { rgba(0x0F172A12) } else { rgba(0xFFFFFF14) }),
+                                            ),
+                                    )
+                                    .child(
+                                        align
+                                            .flex_1()
+                                            .flex()
+                                            .items_center()
+                                            .px(px(12.0))
+                                            .overflow_hidden()
+                                            .child(pill),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(9.5))
-                                            .text_color(if bar_light { rgb(0x5B606E) } else { rgb(0x9CA3AF) })
-                                            .child("2026/12/09"),
+                                            .pl(px(12.0))
+                                            .border_l_1()
+                                            .border_color(if bar_light { rgba(0x0F172A14) } else { rgba(0xFFFFFF18) })
+                                            .flex()
+                                            .flex_col()
+                                            .items_end()
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(bar_fg)
+                                                    .child(clock_hm),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(9.5))
+                                                    .text_color(if bar_light { rgb(0x525B6B) } else { rgb(0x9CA3AF) })
+                                                    .child(clock_ymd),
+                                            ),
                                     ),
                             ),
                     ),
@@ -1351,7 +1653,8 @@ impl SettingsApp {
             while idx < self.snap.devices.len() {
                 let first = &self.snap.devices[idx];
                 let second = self.snap.devices.get(idx + 1);
-                let mut pair = div().w_full().flex().gap(px(12.0));
+                // items_start 确保展开某张卡片的图标抽屉时，绝不会把相邻卡片拉长出空白
+                let mut pair = div().w_full().flex().items_start().gap(px(12.0));
                 pair = pair.child(self.render_device_bento_card(first, idx, t, cx));
                 if let Some(d2) = second {
                     pair = pair.child(self.render_device_bento_card(d2, idx + 1, t, cx));
@@ -1362,7 +1665,6 @@ impl SettingsApp {
             page = page.child(rows);
         }
 
-        // 底部极简快捷控制（零废话）
         let quick_row = div()
             .w_full()
             .flex()
@@ -1373,6 +1675,7 @@ impl SettingsApp {
                     .p(px(15.0))
                     .flex()
                     .flex_col()
+                    .justify_between()
                     .gap(px(10.0))
                     .child(
                         div()
@@ -1383,6 +1686,7 @@ impl SettingsApp {
                     )
                     .child(self.segmented(
                         "home-perf",
+                        96.0,
                         &[
                             (PerfProfile::Eco, "极省电"),
                             (PerfProfile::Balanced, "平衡"),
@@ -1465,7 +1769,7 @@ impl SettingsApp {
         let low = !d.charging && pct.is_some_and(|p| p <= self.snap.cfg.low_threshold);
         let ring_col = t.battery_tint(pct, d.charging, self.snap.cfg.low_threshold, d.online);
         let mut halo = ring_col;
-        halo.a = if t.dark { 0.14 } else { 0.10 };
+        halo.a = if t.dark { 0.16 } else { 0.11 };
         let pct_text = pct.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into());
         let bar_frac = pct.map(|p| p as f32 / 100.0).unwrap_or(0.0);
 
@@ -1474,6 +1778,7 @@ impl SettingsApp {
         let key_expand = d.key.clone();
         let next_shown = !d.shown;
         let is_expanded = self.expanded_device.as_deref() == Some(d.key.as_str());
+        let expand_p = self.expand_tween.value(false);
 
         let status_chip = if d.charging {
             ("充电中", t.green, t.green_soft)
@@ -1491,6 +1796,7 @@ impl SettingsApp {
             .card(t)
             .flex_1()
             .p(px(16.0))
+            .hover(move |s| s.border_color(t.card_hover_border))
             .flex()
             .flex_col()
             .gap(px(12.0))
@@ -1563,6 +1869,8 @@ impl SettingsApp {
                     .gap(px(8.0))
                     .child(
                         div()
+                            .flex_1()
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
                             .gap(px(5.0))
@@ -1571,6 +1879,7 @@ impl SettingsApp {
                                     .text_size(px(14.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.text_primary)
+                                    .truncate()
                                     .child(d.name.clone()),
                             )
                             .child(
@@ -1605,19 +1914,25 @@ impl SettingsApp {
                     .child(
                         div()
                             .id(SharedString::from(format!("dev-icon-btn-{idx}")))
-                            .px(px(9.0))
+                            .flex_none()
+                            .px(px(9.5))
                             .py(px(4.5))
-                            .rounded(px(7.0))
+                            .rounded(px(7.5))
                             .bg(if is_expanded { t.accent_soft } else { t.chip_bg })
+                            .border_1()
+                            .border_color(if is_expanded { t.nav_active_border } else { rgba(0x00000000).into() })
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if is_expanded { t.accent } else { t.text_secondary })
                             .cursor_pointer()
+                            .hover(move |s| s.border_color(t.card_hover_border))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.expanded_device.as_deref() == Some(key_expand.as_str()) {
                                     this.expanded_device = None;
                                 } else {
                                     this.expanded_device = Some(key_expand.clone());
+                                    this.expand_tween = Tween::new(0.0, 1.0, 200.0);
+                                    this.ensure_anim_loop(cx);
                                 }
                                 cx.notify();
                             }))
@@ -1643,6 +1958,7 @@ impl SettingsApp {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if auto_on { t.accent } else { t.text_primary })
                     .cursor_pointer()
+                    .hover(move |s| s.border_color(t.accent))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.dispatch(Command::SetDeviceIcon { key: k_auto.clone(), icon: None }, cx);
                     }))
@@ -1665,6 +1981,7 @@ impl SettingsApp {
                         .items_center()
                         .gap(px(4.0))
                         .cursor_pointer()
+                        .hover(move |s| s.border_color(t.accent))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.dispatch(
                                 Command::SetDeviceIcon { key: kf.clone(), icon: Some(form) },
@@ -1688,7 +2005,8 @@ impl SettingsApp {
             let k_forget = key.clone();
             card = card.child(
                 div()
-                    .pt(px(10.0))
+                    .pt(px(10.0 + (1.0 - expand_p) * 6.0))
+                    .opacity(0.2 + 0.8 * expand_p)
                     .border_t_1()
                     .border_color(t.divider)
                     .flex()
@@ -1702,9 +2020,9 @@ impl SettingsApp {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("dev-forget-{idx}")))
-                                    .px(px(8.0))
+                                    .px(px(8.5))
                                     .py(px(3.5))
-                                    .rounded(px(6.0))
+                                    .rounded(px(6.5))
                                     .bg(t.red_soft)
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::MEDIUM)
@@ -1726,7 +2044,7 @@ impl SettingsApp {
     }
 
     // -----------------------------------------------------------------------
-    // Tab 2: 外观（清爽无重复按钮 + 真实交互式滑块）
+    // Tab 2: 外观
     // -----------------------------------------------------------------------
 
     fn render_appearance_page(&self, t: AppleTheme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1762,10 +2080,15 @@ impl SettingsApp {
                     .py(px(11.0))
                     .px(px(12.0))
                     .rounded(px(14.0))
-                    .bg(t.card_bg)
+                    .bg(if active {
+                        mix_hsla(t.card_bg, t.accent, if t.dark { 0.14 } else { 0.06 })
+                    } else {
+                        t.card_bg
+                    })
                     .border_2()
                     .border_color(if active { t.accent } else { t.card_border })
                     .shadow(Self::card_shadow(t))
+                    .when(!active, |el| el.hover(move |s| s.border_color(t.card_hover_border)))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -1793,6 +2116,7 @@ impl SettingsApp {
                 "任务栏主题",
                 self.segmented(
                     "theme",
+                    66.0,
                     &[
                         (ThemeMode::Auto, "跟随系统"),
                         (ThemeMode::Light, "浅色"),
@@ -1810,6 +2134,7 @@ impl SettingsApp {
                 "停靠位置",
                 self.segmented(
                     "anchor",
+                    60.0,
                     &[
                         (Anchor::Tray, "右下角"),
                         (Anchor::Left, "最左端"),
@@ -1842,6 +2167,7 @@ impl SettingsApp {
                 "低电量阈值",
                 self.segmented(
                     "low-th",
+                    46.0,
                     &[(10u8, "10%"), (15, "15%"), (20, "20%"), (25, "25%"), (30, "30%")],
                     cfg.low_threshold,
                     t,
@@ -1855,6 +2181,7 @@ impl SettingsApp {
                 "最多显示",
                 self.segmented(
                     "max-shown",
+                    38.0,
                     &[(1u32, "1"), (2, "2"), (3, "3"), (4, "4"), (5, "5"), (0, "全部")],
                     cfg.max_shown,
                     t,
@@ -1928,10 +2255,15 @@ impl SettingsApp {
                     .flex_1()
                     .p(px(15.0))
                     .rounded(px(14.0))
-                    .bg(t.card_bg)
+                    .bg(if selected {
+                        mix_hsla(t.card_bg, t.accent, if t.dark { 0.14 } else { 0.06 })
+                    } else {
+                        t.card_bg
+                    })
                     .border_2()
                     .border_color(if selected { t.accent } else { t.card_border })
                     .shadow(Self::card_shadow(t))
+                    .when(!selected, |el| el.hover(move |s| s.border_color(t.card_hover_border)))
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
@@ -2003,6 +2335,7 @@ impl SettingsApp {
                 "刷新周期",
                 self.segmented(
                     "interval",
+                    52.0,
                     &[(0u32, "仅事件"), (5, "5分"), (15, "15分"), (30, "30分"), (60, "1小时")],
                     cfg.interval_minutes,
                     t,
@@ -2065,7 +2398,7 @@ impl SettingsApp {
     }
 
     // -----------------------------------------------------------------------
-    // Tab 4: 关于（极简遥测与操作，零多余废话）
+    // Tab 4: 关于
     // -----------------------------------------------------------------------
 
     fn render_about_page(&self, t: AppleTheme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2177,10 +2510,12 @@ impl SettingsApp {
                             .py(px(8.0))
                             .rounded(px(9.0))
                             .bg(t.accent)
+                            .shadow(Self::thumb_shadow())
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(0xFFFFFF))
                             .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
                             .on_click(cx.listener(|this, _, _, cx| this.dispatch(Command::PollNow, cx)))
                             .child("立即扫描"),
                     )
@@ -2191,10 +2526,13 @@ impl SettingsApp {
                             .py(px(8.0))
                             .rounded(px(9.0))
                             .bg(t.red_soft)
+                            .border_1()
+                            .border_color(rgba(0x00000000))
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.red)
                             .cursor_pointer()
+                            .hover(move |s| s.border_color(t.red))
                             .on_click(cx.listener(|this, _, _, cx| this.dispatch(Command::QuitDaemon, cx)))
                             .child("退出后台"),
                     ),
@@ -2205,10 +2543,9 @@ impl SettingsApp {
 impl Render for SettingsApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme();
-        let enter_p = self.page_enter.value(false);
-        let slide_y = (1.0 - enter_p) * 12.0;
+        let enter_p = self.page_enter.value(true);
+        let slide_y = (1.0 - enter_p) * 10.0;
 
-        // 每次渲染按最新视口/内容高度严格钳位，防止窗口拉大后残留空滚
         let max_s = self.max_scroll();
         if max_s <= 0.0 {
             self.scroll_y = 0.0;
@@ -2261,13 +2598,16 @@ impl Render for SettingsApp {
                         this.apply_slider_x(axis, ev.position.x, cx);
                     } else {
                         this.dragging = None;
+                        cx.notify();
                     }
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.dragging = None;
+                cx.listener(|this, _, _, cx| {
+                    if this.dragging.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .child(self.render_sidebar(window, t, cx))
@@ -2278,9 +2618,7 @@ impl Render for SettingsApp {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    // 自绘无边框标题栏（右上角 3 键完整顶满顶部与右缘）
                     .child(self.render_titlebar(window, t, cx))
-                    // 120fps 精准平滑滚动视口（整页显示完整时严格锁死 0 滚动）
                     .child(
                         div()
                             .id("main-viewport")
@@ -2293,7 +2631,6 @@ impl Render for SettingsApp {
                             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
                                 this.on_wheel(ev, cx);
                             }))
-                            // 透明视口高度探针
                             .child(
                                 canvas(
                                     move |b, _, _| {
@@ -2304,7 +2641,6 @@ impl Render for SettingsApp {
                                 .absolute()
                                 .inset_0(),
                             )
-                            // 平滑滚动内容体（flex_none 保证自然高度不被压缩）
                             .child(
                                 div()
                                     .flex_none()
@@ -2318,7 +2654,7 @@ impl Render for SettingsApp {
                                             .relative()
                                             .w_full()
                                             .max_w(px(690.0))
-                                            .opacity(0.25 + 0.75 * enter_p)
+                                            .opacity(0.22 + 0.78 * enter_p)
                                             .child(
                                                 canvas(
                                                     move |b, _, _| {
@@ -2332,7 +2668,6 @@ impl Render for SettingsApp {
                                             .child(body),
                                     ),
                             )
-                            // 仅在内容真正溢出时显示的悬浮细胶囊滚动条
                             .when(show_scrollbar, |el| {
                                 el.child(
                                     div()

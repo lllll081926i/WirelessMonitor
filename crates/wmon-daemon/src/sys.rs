@@ -171,13 +171,18 @@ pub fn on_battery_power() -> bool {
     st.ACLineStatus == 0 && (st.BatteryFlag & 128) == 0
 }
 
-/// 当前守护进程的工作集内存占用（KB）。
+/// 当前守护进程的私有内存占用（KB，与任务管理器口径一致）。
 pub fn current_memory_kb() -> u32 {
     unsafe {
         let mut pmc: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
         pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) != 0 {
-            (pmc.WorkingSetSize / 1024) as u32
+            let bytes = if pmc.PagefileUsage > 0 {
+                pmc.PagefileUsage
+            } else {
+                pmc.WorkingSetSize
+            };
+            (bytes / 1024) as u32
         } else {
             0
         }
