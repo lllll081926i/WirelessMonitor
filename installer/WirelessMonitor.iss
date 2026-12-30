@@ -1,14 +1,14 @@
 ; 无线设备电量 —— Inno Setup 安装脚本
 ;
 ; 构建：
-;   iscc /DAppVersion=0.1.0 installer\WirelessMonitor.iss
+;   iscc /DAppVersion=0.5.0 installer\WirelessMonitor.iss
 ;
 ; 产物：installer\Output\WirelessMonitor-<版本>-x64-Setup.exe
 ;
 ; 说明：按用户安装（PrivilegesRequired=lowest），不需要管理员权限。
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.5.0"
 #endif
 
 #ifndef BinaryDir

@@ -61,7 +61,7 @@
 
 ## 安装
 
-- **安装包**：在 Releases 下载 `WirelessMonitor-0.4.0-x64-Setup.exe`，按向导安装（默认按当前用户安装，无需管理员权限）。
+- **安装包**：运行 `WirelessMonitor-0.5.0-x64-Setup.exe`，按向导安装（默认按当前用户安装，无需管理员权限）。
 - **绿色便携版**：下载 `WirelessMonitor-portable.zip`，将 `WirelessMonitor.exe` 与 `WirelessMonitorSettings.exe` 解压至同一目录，双击 `WirelessMonitor.exe` 即可运行。
 - **交互**：左键任务栏电量挂件弹出极简快捷菜单；右键直接打开原生 GPUI 设置中心（含开机自启、外观样式、位置滑块、性能档位）。
 
