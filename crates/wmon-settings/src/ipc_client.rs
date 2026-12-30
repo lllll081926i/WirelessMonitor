@@ -2,8 +2,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use wmon_core::config::Store;
@@ -11,46 +10,24 @@ use wmon_core::ipc::{Command, SnapshotDecoder, StateSnapshot, PIPE_CMD, PIPE_STA
 
 pub struct IpcClient {
     cmd_tx: mpsc::Sender<Command>,
-    snap_rx: mpsc::Receiver<StateSnapshot>,
-    connected: Arc<AtomicBool>,
 }
 
 impl IpcClient {
-    pub fn connect() -> Self {
+    pub fn connect() -> (Self, async_channel::Receiver<Option<StateSnapshot>>) {
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
-        let (snap_tx, snap_rx) = mpsc::channel::<StateSnapshot>();
-        let connected = Arc::new(AtomicBool::new(false));
-
-        let conn_r = Arc::clone(&connected);
+        // 慢帧只需要最新状态。None 表示连接断开。
+        let (snap_tx, snap_rx) = async_channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("wmon-ipc-sub".into())
-            .spawn(move || state_read_loop(snap_tx, conn_r));
-
+            .spawn(move || state_read_loop(snap_tx));
         let _ = std::thread::Builder::new()
             .name("wmon-ipc-pub".into())
             .spawn(move || cmd_write_loop(cmd_rx));
-
-        Self {
-            cmd_tx,
-            snap_rx,
-            connected,
-        }
-    }
-
-    pub fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Relaxed)
+        (Self { cmd_tx }, snap_rx)
     }
 
     pub fn send(&self, cmd: Command) {
         let _ = self.cmd_tx.send(cmd);
-    }
-
-    pub fn drain_latest(&self) -> Option<StateSnapshot> {
-        let mut latest = None;
-        while let Ok(s) = self.snap_rx.try_recv() {
-            latest = Some(s);
-        }
-        latest
     }
 
     pub fn offline_fallback_snapshot() -> StateSnapshot {
@@ -80,14 +57,12 @@ impl IpcClient {
     }
 }
 
-fn state_read_loop(snap_tx: mpsc::Sender<StateSnapshot>, connected: Arc<AtomicBool>) {
+fn state_read_loop(snap_tx: async_channel::Sender<Option<StateSnapshot>>) {
     loop {
         let Ok(file) = OpenOptions::new().read(true).open(PIPE_STATE) else {
-            connected.store(false, Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(500));
             continue;
         };
-        connected.store(true, Ordering::Relaxed);
         let mut reader = BufReader::new(file);
         let mut dec = SnapshotDecoder::default();
         let mut line = String::new();
@@ -96,13 +71,15 @@ fn state_read_loop(snap_tx: mpsc::Sender<StateSnapshot>, connected: Arc<AtomicBo
                 break;
             }
             if let Some(snap) = dec.push_line(&line) {
-                if snap_tx.send(snap).is_err() {
+                if snap_tx.force_send(Some(snap)).is_err() {
                     return;
                 }
             }
             line.clear();
         }
-        connected.store(false, Ordering::Relaxed);
+        if snap_tx.force_send(None).is_err() {
+            return;
+        }
         std::thread::sleep(Duration::from_millis(350));
     }
 }

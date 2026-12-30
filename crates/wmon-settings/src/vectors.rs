@@ -241,7 +241,7 @@ pub fn bolt_icon(width: f32, height: f32, color: Hsla) -> impl IntoElement {
 #[allow(clippy::too_many_arguments)]
 pub fn device_hero_ring(
     form: Form,
-    percent: Option<u8>,
+    percent: Option<f32>,
     charging: bool,
     ring_color: Hsla,
     icon_color: Hsla,
@@ -267,7 +267,7 @@ pub fn device_hero_ring(
             // 轨道底环
             stroke_arc(window, cx, cy, 10.0 * s, -90.0, 360.0, 2.2 * s, track);
             // 彩色电量弧
-            let frac = (percent.unwrap_or(0).min(100) as f32) / 100.0;
+            let frac = percent.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0;
             let ef = if charging { frac.max(0.08) } else { frac };
             if (percent.is_some() || charging) && ef > 0.004 {
                 stroke_arc(

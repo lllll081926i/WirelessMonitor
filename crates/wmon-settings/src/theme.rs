@@ -72,14 +72,14 @@ impl AppleTheme {
             divider: rgb(0xEDF0F6).into(),
             text_primary: rgb(0x14171F).into(),
             text_secondary: rgb(0x5C6475).into(),
-            text_muted: rgb(0x8A93A5).into(),
-            accent: rgb(0x007AFF).into(),
+            text_muted: rgb(0x677185).into(),
+            accent: rgb(0x0064D8).into(),
             accent_soft: rgba(0x007AFF1A).into(),
             accent_glow: rgba(0x007AFF38).into(),
-            green: rgb(0x1E8E3E).into(),
-            green_bright: rgb(0x30D158).into(),
+            green: rgb(0x14753E).into(),
+            green_bright: rgb(0x18A465).into(),
             green_soft: rgba(0x30D15822).into(),
-            red: rgb(0xD70015).into(),
+            red: rgb(0xC52739).into(),
             red_soft: rgba(0xFF3B301E).into(),
             amber: rgb(0xB25000).into(),
             amber_soft: rgba(0xFF950020).into(),
@@ -108,8 +108,8 @@ impl AppleTheme {
             divider: rgb(0x282D3B).into(),
             text_primary: rgb(0xF4F6FB).into(),
             text_secondary: rgb(0x98A0B3).into(),
-            text_muted: rgb(0x677084).into(),
-            accent: rgb(0x0A84FF).into(),
+            text_muted: rgb(0x929CB0).into(),
+            accent: rgb(0x62ACFF).into(),
             accent_soft: rgba(0x0A84FF28).into(),
             accent_glow: rgba(0x0A84FF48).into(),
             green: rgb(0x30D158).into(),
@@ -130,7 +130,7 @@ impl AppleTheme {
         }
     }
 
-    /// 0.0 = 完整浅色，1.0 = 完整深色；供明暗主题切换时 120fps 丝滑渐变。
+    /// 0.0 = 完整浅色，1.0 = 完整深色；供明暗主题切换时插值。
     pub fn blended(t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
         if t <= 0.001 {

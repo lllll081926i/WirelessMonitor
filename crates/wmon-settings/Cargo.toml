@@ -9,6 +9,7 @@ name = "WirelessMonitorSettings"
 path = "src/main.rs"
 
 [dependencies]
+async-channel = "2.5"
 gpui = "0.2.2"
 wmon-core = { path = "../wmon-core" }
 
