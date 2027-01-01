@@ -19,6 +19,16 @@ pub enum ProtoKind {
     GameSir,
     Sinowealth65,
     Nordic64,
+    AtkBitmouse,
+    AtkHoltek,
+    NearLink,
+    Icarus,
+    BlkHeadset,
+    AirohaRace,
+    Semico,
+    SonixFefc,
+    MchoseG3,
+    Raigor,
 }
 
 /// 枚举时一次性选定收发端点，各轮查询复用同一组路径。
@@ -52,6 +62,36 @@ impl ProtoKind {
             Self::Nordic64 => members
                 .iter()
                 .find(|c| c.is_vendor() && c.out_len >= 64 && c.in_len >= 12)?,
+            Self::AtkBitmouse => members.iter().find(|c| {
+                c.usage_page == 0xFF05 && c.usage == 0x0001 && c.out_len >= 64 && c.in_len >= 64
+            })?,
+            Self::AtkHoltek => members.iter().find(|c| {
+                c.usage_page == 0xFF10 && c.usage == 0x0001 && c.feat_len >= 9 && c.in_len >= 11
+            })?,
+            Self::NearLink => members.iter().find(|c| {
+                c.usage_page == 0xFFA0 && c.usage == 0x0002 && c.out_len >= 64 && c.in_len >= 23
+            })?,
+            Self::Icarus => members.iter().find(|c| {
+                c.usage_page == 0xFFB2 && c.usage == 0x0001 && c.out_len >= 64 && c.in_len >= 14
+            })?,
+            Self::BlkHeadset => members.iter().find(|c| {
+                c.usage_page == 0xFF90 && c.usage == 0x0001 && c.out_len >= 64 && c.in_len >= 64
+            })?,
+            Self::AirohaRace => members.iter().find(|c| {
+                c.usage_page == 0xFF13 && c.usage == 0x0001 && c.out_len >= 62 && c.in_len >= 62
+            })?,
+            Self::Semico => members.iter().find(|c| {
+                c.usage_page == 0xFF02 && c.usage == 0x0002 && c.out_len >= 65 && c.in_len >= 65
+            })?,
+            Self::SonixFefc => members.iter().find(|c| {
+                c.usage_page == 0xFF80 && c.usage == 0x0001 && c.out_len >= 33 && c.in_len >= 33
+            })?,
+            Self::MchoseG3 => members.iter().find(|c| {
+                c.usage_page == 0xFF01 && c.usage == 0x0010 && c.out_len >= 65 && c.in_len >= 65
+            })?,
+            Self::Raigor => members.iter().find(|c| {
+                c.usage_page == 0xFFB5 && c.usage == 0x0001 && c.out_len >= 8 && c.in_len >= 8
+            })?,
         };
         Some(Endpoint { tx: tx.clone(), rx })
     }
@@ -187,6 +227,193 @@ impl ProtoKind {
                     Outcome::Asleep => {
                         Some(Reading::default().online(Some(false)).note("设备休眠"))
                     }
+                    _ => None,
+                }
+            }
+            ProtoKind::AtkBitmouse => {
+                let resp = hid::transact(
+                    coll,
+                    None,
+                    TxKind::OutputIntr,
+                    0,
+                    650,
+                    1,
+                    &atk_bitmouse::build(0x07, is_wired),
+                    |raw| atk_bitmouse::parse_val(raw, 0x07),
+                );
+                match resp {
+                    Outcome::Data(mut r) => {
+                        if let Outcome::Data(c) = hid::transact(
+                            coll,
+                            None,
+                            TxKind::OutputIntr,
+                            0,
+                            300,
+                            1,
+                            &atk_bitmouse::build(0x0F, is_wired),
+                            |raw| atk_bitmouse::parse_chg(raw, 0x0F),
+                        ) {
+                            r.charging = c.charging;
+                        }
+                        Some(r.online(Some(true)))
+                    }
+                    _ => Some(Reading::default().online(Some(false))),
+                }
+            }
+            ProtoKind::AtkHoltek => {
+                let resp = hid::transact(
+                    coll,
+                    Some(coll),
+                    TxKind::FeatureThenInput,
+                    0,
+                    650,
+                    1,
+                    &[0x00, 0x82],
+                    |raw| {
+                        if raw.len() >= 10 && raw[0] == 0x82 {
+                            if raw[9] == 0 {
+                                return Reply::Asleep;
+                            }
+                            let lvl = raw[8] & 0x7F;
+                            if (1..=100).contains(&lvl) {
+                                return Reply::Data(Reading::new(lvl).charging((raw[8] & 0x80) != 0));
+                            }
+                        }
+                        Reply::Foreign
+                    },
+                );
+                match resp {
+                    Outcome::Data(r) => Some(r.online(Some(true))),
+                    Outcome::Asleep => Some(Reading::default().online(Some(false))),
+                    _ => None,
+                }
+            }
+            ProtoKind::NearLink => {
+                let mut req = [0u8; 64];
+                req[0] = 0xA0;
+                req[1] = 0x02;
+                let resp = hid::transact(coll, None, TxKind::OutputIntr, 0, 750, 1, &req, |raw| {
+                    if raw.len() >= 23
+                        && raw[0] == 0xA1
+                        && raw[1] == 0x02
+                        && raw[20] == 0x02
+                        && raw[21] == 0x25
+                        && (1..=100).contains(&raw[22])
+                    {
+                        return Reply::Data(Reading::new(raw[22]));
+                    }
+                    Reply::Foreign
+                });
+                match resp {
+                    Outcome::Data(r) => Some(r.online(Some(true))),
+                    _ => Some(Reading::default().online(Some(false))),
+                }
+            }
+            ProtoKind::Icarus => {
+                let resp = hid::transact(coll, None, TxKind::OutputIntr, 0, 650, 1, &[0x06, 0x05], |raw| {
+                    if raw.len() >= 14 && raw[0] == 0x06 && raw[1] == 0x05 && raw[2] == 0x26 && (1..=100).contains(&raw[13]) {
+                        return Reply::Data(Reading::new(raw[13]));
+                    }
+                    Reply::Foreign
+                });
+                match resp {
+                    Outcome::Data(r) => Some(r.online(Some(true))),
+                    _ => None,
+                }
+            }
+            ProtoKind::BlkHeadset => {
+                let resp = hid::transact(coll, None, TxKind::OutputIntr, 0, 800, 2, &[0x55, 0x65, 0x01], |raw| {
+                    if raw.len() >= 2 && raw[0] == 0x55 && raw[1] == 0x0A {
+                        return Reply::Asleep;
+                    }
+                    if raw.len() >= 4 && raw[0] == 0x55 && raw[1] == 0x65 {
+                        let st = raw[3];
+                        if st == 26 {
+                            return Reply::Asleep;
+                        }
+                        if matches!(st, 0 | 2 | 3 | 4) && raw[2] <= 100 && (st != 0 || raw[2] >= 1) {
+                            return Reply::Data(Reading::new(raw[2]).charging(st == 3 || st == 4));
+                        }
+                    }
+                    Reply::Foreign
+                });
+                match resp {
+                    Outcome::Data(r) => Some(r.online(Some(true))),
+                    Outcome::Asleep => Some(Reading::default().online(Some(false)).note("耳机已休眠")),
+                    _ => None,
+                }
+            }
+            ProtoKind::AirohaRace => {
+                let req = [0x06, 0x05, 0x5A, 0x03, 0x00, 0xD6, 0x0C, 0x00];
+                let resp = hid::transact(coll, None, TxKind::OutputIntr, 0, 750, 1, &req, |raw| {
+                    if raw.len() >= 10 && raw[0] == 0x07 && raw[5] == 0xD6 && raw[6] == 0x0C {
+                        let pct = raw[9];
+                        if pct <= 100 {
+                            return Reply::Data(Reading::new(pct));
+                        }
+                    }
+                    Reply::Foreign
+                });
+                match resp {
+                    Outcome::Data(r) => Some(r.online(Some(true))),
+                    _ => None,
+                }
+            }
+            ProtoKind::Semico => {
+                let req = [0x00, 0xAA, 0x55, 0xCC, 0x33, 0x0E];
+                let resp = hid::transact(coll, None, TxKind::OutputIntr, 0, 600, 1, &req, |raw| {
+                    if raw.len() >= 7 && raw[..5] == [0xAA, 0x55, 0xCC, 0x33, 0x0E] {
+                        if raw[6] == 0 {
+                            return Reply::Asleep;
+                        }
+                        if raw[6] <= 3 && raw[5] <= 100 {
+                            return Reply::Data(Reading::new(raw[5]));
+                        }
+                    }
+                    Reply::Foreign
+                });
+                match resp {
+                    Outcome::Data(r) => Some(r.online(Some(true))),
+                    Outcome::Asleep => Some(Reading::default().online(Some(false))),
+                    _ => None,
+                }
+            }
+            ProtoKind::SonixFefc => {
+                let resp = hid::transact(coll, None, TxKind::OutputIntr, 0, 700, 2, &[0x00, 0xAA, 0x10], |raw| {
+                    if raw.len() > 25 && raw[0] == 0x55 && raw[1] == 0x10 && (1..=100).contains(&raw[25]) {
+                        return Reply::Data(Reading::new(raw[25]));
+                    }
+                    Reply::Foreign
+                });
+                match resp {
+                    Outcome::Data(r) => Some(r.online(Some(true))),
+                    _ => None,
+                }
+            }
+            ProtoKind::MchoseG3 => {
+                let req = [0x00, 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01];
+                let resp = hid::transact(coll, None, TxKind::OutputIntr, 0, 650, 1, &req, |raw| {
+                    if raw.len() >= 10 && raw[0] == 0xAA && raw[1] == 0x30 && (1..=100).contains(&raw[8]) {
+                        return Reply::Data(Reading::new(raw[8]).charging(raw[9] != 0));
+                    }
+                    Reply::Foreign
+                });
+                match resp {
+                    Outcome::Data(r) => Some(r.online(Some(true))),
+                    _ => None,
+                }
+            }
+            ProtoKind::Raigor => {
+                let resp = hid::transact(coll, None, TxKind::OutputIntr, 0, 500, 1, &[0xB5, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], |raw| {
+                    for w in raw.windows(2) {
+                        if w[0] == 0x94 && (1..=100).contains(&w[1]) {
+                            return Reply::Data(Reading::new(w[1]));
+                        }
+                    }
+                    Reply::Foreign
+                });
+                match resp {
+                    Outcome::Data(r) => Some(r.online(Some(true))),
                     _ => None,
                 }
             }
@@ -374,6 +601,43 @@ pub mod weisheng {
             return Reply::Foreign;
         }
         Reply::Data(Reading::new(d[7]))
+    }
+}
+
+pub mod atk_bitmouse {
+    use crate::hid::Reply;
+    use wmon_core::Reading;
+
+    pub fn build(cmd: u8, wired: bool) -> [u8; 64] {
+        let mut req = [0u8; 64];
+        req[0] = 0x08;
+        req[2] = 0x72;
+        req[3] = 0x02;
+        req[5] = if wired { 0x00 } else { 0x01 };
+        req[6] = cmd;
+        req[7] = 0x01;
+        let sum: u32 = req[2..].iter().map(|&b| b as u32).sum();
+        req[1] = (sum & 0xFF) as u8;
+        req
+    }
+
+    pub fn parse_val(raw: &[u8], cmd: u8) -> Reply {
+        if raw.len() >= 8 && raw[0] == 0x08 && raw[1] == 0x72 && raw[5] == cmd {
+            if raw[2] == 0xFF {
+                return Reply::Asleep;
+            }
+            if raw[7] <= 100 {
+                return Reply::Data(Reading::new(raw[7]));
+            }
+        }
+        Reply::Foreign
+    }
+
+    pub fn parse_chg(raw: &[u8], cmd: u8) -> Reply {
+        if raw.len() >= 8 && raw[0] == 0x08 && raw[1] == 0x72 && raw[5] == cmd && raw[2] != 0xFF {
+            return Reply::Data(Reading::default().charging(raw[7] != 0));
+        }
+        Reply::Foreign
     }
 }
 

@@ -7,6 +7,7 @@
 #![windows_subsystem = "windows"]
 
 mod discovery;
+mod drivers;
 mod hid;
 mod ipc_server;
 mod plugins;
@@ -51,6 +52,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use wmon_core::config::{DeviceRecord, Store, MAX_SHOWN_LIMIT};
+use wmon_core::history::HistoryRecorder;
 use wmon_core::ipc::{Command, StateSnapshot};
 use wmon_core::{Kind, Link, PerfProfile};
 
@@ -75,7 +77,6 @@ const TIMER_HOTPLUG_SLOW: usize = 3;
 const TIMER_INPUT: usize = 4;
 const TIMER_SHELL_SYNC: usize = 5;
 
-const LOW_STAGES: [u8; 3] = [30, 20, 10];
 const WND_CLASS: &str = "WirelessMonitorDaemonWnd";
 
 struct App {
@@ -83,6 +84,7 @@ struct App {
     poller: Poller,
     ipc: Arc<IpcHub>,
     store: Store,
+    history: HistoryRecorder,
     tray: Tray,
     taskbar: TaskbarInfo,
     taskbar_created_msg: u32,
@@ -101,6 +103,9 @@ struct App {
     hotplug_armed: bool,
     menu_open: bool,
     low_stage: HashMap<String, usize>,
+    /// 记录充电设备是否已发过「充满提醒」（启动时已满电不误报）。
+    full_notified: HashMap<String, bool>,
+    seen_initial_poll: bool,
 }
 
 impl App {
@@ -137,9 +142,12 @@ impl App {
         let mut lines = Vec::with_capacity(vis.len());
         for d in vis {
             let pct = d.percent.map(|p| format!("{p}%")).unwrap_or_else(|| "未读到".into());
-            let mut line = format!("{}：{}", d.name, pct);
+            let mut line = format!("{}：{}", d.display_name(), pct);
+            if !d.sub_cells.is_empty() {
+                line.push_str(&format!(" ({})", d.sub_cells));
+            }
             if d.charging {
-                line.push_str(" · 充电中");
+                line.push_str(if d.percent == Some(100) { " · 已充满" } else { " · 充电中" });
             }
             if d.asleep || !d.online {
                 line.push_str("（休眠缓存）");
@@ -206,7 +214,7 @@ impl App {
                         stable_id(&d.key),
                         format!(
                             "{}：{}",
-                            d.name,
+                            d.display_name(),
                             d.percent.map(|p| format!("{p}%")).unwrap_or_else(|| "?".into())
                         ),
                         d.percent,
@@ -236,6 +244,7 @@ impl App {
                 v_offset: self.store.cfg.v_offset,
                 gauge: self.store.cfg.gauge,
                 show_percent_charging: self.store.cfg.show_percent_charging,
+                multi_monitor: self.store.cfg.multi_monitor,
             });
             if ok {
                 self.redraw();
@@ -258,6 +267,7 @@ impl App {
             self.store.cfg.v_offset,
             self.store.cfg.gauge,
             self.store.cfg.show_percent_charging,
+            self.store.cfg.multi_monitor,
         );
         self.redraw();
     }
@@ -310,7 +320,8 @@ impl App {
 
         self.sort_devices();
         self.sync_wake_watch();
-        self.check_low_battery();
+        self.check_notifications();
+        self.seen_initial_poll = true;
         if dirty {
             self.store.save();
         }
@@ -327,6 +338,13 @@ impl App {
             .as_ref()
             .and_then(|r| r.note.clone())
             .unwrap_or_default();
+        let sub_cells = st
+            .reading
+            .as_ref()
+            .and_then(|r| r.sub_cells.clone())
+            .unwrap_or_default();
+        let record_hist = self.store.cfg.record_history;
+        let global_low_th = self.store.cfg.low_threshold;
 
         // 手柄没读到电量 = 已关机离线
         if st.kind == Kind::Gamepad && fresh_pct.is_none() {
@@ -354,8 +372,13 @@ impl App {
                         d.charging = r.charging;
                     }
                     d.last_seen = now_unix;
-                    if prev_pct.is_some_and(|was| p > was) {
-                        self.low_stage.insert(d.key.clone(), 0);
+                    if record_hist {
+                        self.history.record(&d.key, now_unix, p, d.charging);
+                    }
+                    if let Some(eff_th) = d.effective_low_threshold(global_low_th) {
+                        if p >= eff_th.saturating_add(10) {
+                            self.low_stage.insert(d.key.clone(), 0);
+                        }
                     }
                 } else if prev_link == Link::Wired && st.link != Link::Wired {
                     // 拔掉 USB 线退回 2.4G 时立刻清除有线充电态
@@ -373,6 +396,9 @@ impl App {
                 d.online = !asleep || fresh_pct.is_some();
                 d.asleep = asleep;
                 d.note = note;
+                if !sub_cells.is_empty() {
+                    d.sub_cells = sub_cells;
+                }
 
                 renamed || kind_changed || d.percent != prev_pct
                     || d.charging != prev_charging
@@ -381,6 +407,11 @@ impl App {
             }
             None => {
                 let charging = st.reading.as_ref().map(|r| r.charging).unwrap_or(false);
+                if record_hist {
+                    if let Some(p) = fresh_pct {
+                        self.history.record(&st.key, now_unix, p, charging);
+                    }
+                }
                 self.store.devices.push(DeviceRecord {
                     key: st.key,
                     plugin_id: st.plugin_id,
@@ -395,6 +426,9 @@ impl App {
                     online: !asleep || fresh_pct.is_some(),
                     asleep,
                     note,
+                    alias: String::new(),
+                    low_override: None,
+                    sub_cells,
                 });
                 true
             }
@@ -436,31 +470,64 @@ impl App {
         }
     }
 
-    fn check_low_battery(&mut self) {
-        if !self.store.cfg.low_notify {
-            return;
-        }
-        let mut alerts = Vec::new();
+    fn check_notifications(&mut self) {
+        let mut low_alerts = Vec::new();
+        let mut full_alerts = Vec::new();
+        let global_th = self.store.cfg.low_threshold;
+
         for d in &self.store.devices {
             let Some(p) = d.percent else { continue };
-            if d.charging || !d.online {
-                if d.charging {
-                    self.low_stage.insert(d.key.clone(), 0);
+            if !d.shown || !d.online || d.asleep {
+                continue;
+            }
+            // 1. 充满电通知（仅在充电达到 100% 时弹一次，启动即 100% 不误报）
+            if d.charging {
+                self.low_stage.insert(d.key.clone(), 0);
+                if p >= 100 {
+                    let already = *self.full_notified.get(&d.key).unwrap_or(&false);
+                    if !already {
+                        self.full_notified.insert(d.key.clone(), true);
+                        if self.store.cfg.full_notify && self.seen_initial_poll {
+                            full_alerts.push(d.display_name().to_string());
+                        }
+                    }
+                } else if p <= 95 {
+                    self.full_notified.insert(d.key.clone(), false);
                 }
                 continue;
+            } else {
+                self.full_notified.insert(d.key.clone(), false);
+            }
+
+            // 2. 智能低电量阶梯提醒（支持单设备自定义阈值 + 10% / 5% 紧急追加 + 滞回防抖）
+            if !self.store.cfg.low_notify {
+                continue;
+            }
+            let Some(thresh) = d.effective_low_threshold(global_th) else {
+                continue;
+            };
+            let mut stages = vec![thresh];
+            if thresh > 10 {
+                stages.push(10);
+            }
+            if thresh > 5 {
+                stages.push(5);
             }
             let cur = *self.low_stage.get(&d.key).unwrap_or(&0);
             let mut next = cur;
-            while next < LOW_STAGES.len() && p <= LOW_STAGES[next] {
+            while next < stages.len() && p <= stages[next] {
                 next += 1;
             }
             if next > cur {
                 self.low_stage.insert(d.key.clone(), next);
-                alerts.push((d.name.clone(), p));
+                low_alerts.push((d.display_name().to_string(), p));
             }
         }
-        for (name, pct) in alerts {
+        for (name, pct) in low_alerts {
             self.tray.notify("无线设备电量低", &format!("{name} 剩余 {pct}%，请及时充电。"));
+        }
+        for name in full_alerts {
+            self.tray.notify("设备已充满电", &format!("{name} 电量已达 100%，可以拔下充电线。"));
         }
     }
 
@@ -543,6 +610,16 @@ impl App {
             Command::SetLowThreshold(t) => self.store.cfg.low_threshold = t.clamp(5, 40),
             Command::SetShowPercentCharging(b) => self.store.cfg.show_percent_charging = b,
             Command::SetLowNotify(b) => self.store.cfg.low_notify = b,
+            Command::SetFullNotify(b) => self.store.cfg.full_notify = b,
+            Command::SetAutoDetect(b) => {
+                self.store.cfg.auto_detect = b;
+                self.poller.request(Request::SetAutoDetect(b));
+                if b {
+                    self.poll_full();
+                }
+            }
+            Command::SetMultiMonitor(b) => self.store.cfg.multi_monitor = b,
+            Command::SetRecordHistory(b) => self.store.cfg.record_history = b,
             Command::SetAutostart(b) => {
                 sys::set_autostart(b);
                 save = false;
@@ -557,8 +634,23 @@ impl App {
                     d.icon = icon;
                 }
             }
+            Command::SetDeviceAlias { key, alias } => {
+                if let Some(d) = self.store.device_mut(&key) {
+                    d.alias = alias.trim().chars().take(48).collect();
+                }
+            }
+            Command::SetDeviceLowOverride { key, threshold } => {
+                if let Some(d) = self.store.device_mut(&key) {
+                    d.low_override = threshold.map(|v| if v == 0 { 0 } else { v.clamp(5, 40) });
+                }
+                self.low_stage.remove(&key);
+            }
             Command::ForgetDevice { key } => {
                 self.store.devices.retain(|d| d.key != key);
+            }
+            Command::ClearHistory => {
+                self.history.clear();
+                save = false;
             }
             Command::PollNow => {
                 save = false;
@@ -836,14 +928,15 @@ fn main() {
         }
         return;
     }
-    if args.iter().any(|a| a == "--dump") {
-        let Some(paths) = hid::interface_paths() else {
-            eprintln!("无法枚举 HID 接口");
-            std::process::exit(1);
-        };
-        for c in hid::enumerate_paths(&paths) {
-            println!("{:04X}:{:04X}  页={:04X} 用途={:04X} 输入={} 输出={} 特征={}  {}",
-                c.vid, c.pid, c.usage_page, c.usage, c.in_len, c.out_len, c.feat_len, hid::product_string(&c));
+    if let Some(pos) = args.iter().position(|a| a == "--dump") {
+        let report = discovery::dump_diagnostics();
+        if let Some(out_file) = args.get(pos + 1) {
+            if let Err(e) = std::fs::write(out_file, &report) {
+                eprintln!("写入诊断文件失败: {e}");
+                std::process::exit(1);
+            }
+        } else {
+            print!("{report}");
         }
         return;
     }
@@ -927,11 +1020,13 @@ fn main() {
         });
         let ipc = IpcHub::spawn(hwnd, WM_IPC_CMD);
 
+        let auto_detect = store.cfg.auto_detect;
         let app = Box::new(App {
             hwnd,
             poller,
             ipc,
             store,
+            history: HistoryRecorder::default(),
             tray: Tray::new(hwnd, WM_TRAY_CALLBACK, light),
             taskbar: widget::taskbar_info(),
             taskbar_created_msg,
@@ -950,10 +1045,15 @@ fn main() {
             hotplug_armed: false,
             menu_open: false,
             low_stage: HashMap::new(),
+            full_notified: HashMap::new(),
+            seen_initial_poll: false,
         });
         let app_ptr = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWL_USERDATA, app_ptr as isize);
 
+        if auto_detect {
+            (*app_ptr).poller.request(Request::SetAutoDetect(true));
+        }
         (*app_ptr).ensure_widget();
         (*app_ptr).redraw();
         (*app_ptr).push_ipc();

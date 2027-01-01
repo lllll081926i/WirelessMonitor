@@ -21,6 +21,7 @@ pub enum Scope {
 pub enum Request {
     Poll(Scope),
     PollPlugins(Vec<String>),
+    SetAutoDetect(bool),
     Quit,
 }
 
@@ -76,6 +77,7 @@ struct PendingWork {
     active_vendors: bool,
     gamepads: bool,
     bluetooth: bool,
+    auto_detect: Option<bool>,
     plugins: Vec<String>,
 }
 
@@ -83,6 +85,7 @@ impl PendingWork {
     fn absorb(&mut self, req: Request) {
         match req {
             Request::Quit => self.quit = true,
+            Request::SetAutoDetect(on) => self.auto_detect = Some(on),
             Request::Poll(Scope::Full) => self.full = true,
             Request::Poll(Scope::ActiveVendors) => self.active_vendors = true,
             Request::Poll(Scope::Gamepads) => self.gamepads = true,
@@ -125,6 +128,9 @@ where
         let work = drain_coalesce(first, &rx);
         if work.quit {
             return;
+        }
+        if let Some(on) = work.auto_detect {
+            inv.auto_detect_enabled = on;
         }
         if work.full {
             let t0 = Instant::now();

@@ -37,6 +37,7 @@ desktop.ini
 # 那部分是本项目自研成果，正常提交。
 ex/GameSir_C3_Reverse/evidence/leaked_sources/
 ex/GameSir_C3_Reverse/evidence/beautified/
+ex/Wireless-Device-Battery-Monitor/
 
 # 说明：`ex/` 其余内容是协议逆向的证据库（README 与 docs/ 直接引用其中的报文与文档），
 # 属于源码的一部分，**不要**忽略。

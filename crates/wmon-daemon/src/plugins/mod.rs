@@ -104,6 +104,16 @@ impl External {
             "gamesir" => ProtoKind::GameSir,
             "nordic64" => ProtoKind::Nordic64,
             "sinowealth65" => ProtoKind::Sinowealth65,
+            "atk-bitmouse" => ProtoKind::AtkBitmouse,
+            "atk-holtek" => ProtoKind::AtkHoltek,
+            "nearlink" => ProtoKind::NearLink,
+            "icarus" => ProtoKind::Icarus,
+            "blk-headset" => ProtoKind::BlkHeadset,
+            "airoha-race" => ProtoKind::AirohaRace,
+            "semico" => ProtoKind::Semico,
+            "sonix-fefc" => ProtoKind::SonixFefc,
+            "mchose-g3" => ProtoKind::MchoseG3,
+            "raigor" => ProtoKind::Raigor,
             p => return Err(format!("不支持的协议 {p}")),
         };
         let mut pids = Vec::new();

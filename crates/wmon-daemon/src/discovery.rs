@@ -1,6 +1,6 @@
 //! 设备发现层：厂商逻辑设备聚合（多通道合并）+ 蓝牙 / 标准 HID / XInput 通用兜底。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
@@ -20,6 +20,7 @@ use windows_sys::Win32::UI::Input::XboxController::{
 use wmon_core::config::DeviceRecord;
 use wmon_core::{Kind, Link, Reading};
 
+use crate::drivers;
 use crate::hid::{self, HidCollection};
 use crate::plugins::Registry;
 use crate::proto::{Endpoint, ProtoKind};
@@ -75,6 +76,9 @@ pub struct Inventory {
     registry: Registry,
     unclaimed: Vec<HidCollection>,
     claimed: Vec<Claimed>,
+    claimed_vp: BTreeSet<(u16, u16)>,
+    auto_detector: drivers::families::AutoDetector,
+    pub auto_detect_enabled: bool,
 }
 
 impl Inventory {
@@ -88,15 +92,37 @@ impl Inventory {
             self.registry = Registry::load();
         }
         (self.claimed, self.unclaimed) = claim_logical(colls, &self.registry, hid::product_string);
+        self.claimed_vp.clear();
+        for c in &self.claimed {
+            if let Some(ep) = &c.wired {
+                self.claimed_vp.insert((ep.tx.vid, ep.tx.pid));
+            }
+            if let Some(ep) = &c.receiver {
+                self.claimed_vp.insert((ep.tx.vid, ep.tx.pid));
+            }
+        }
         self.paths = Some(paths);
     }
 
     pub fn has_gamepads(&self) -> bool {
         self.claimed.iter().any(|c| c.kind == Kind::Gamepad)
+            || self.unclaimed.iter().any(|c| {
+                (c.vid == 0x054C && matches!(c.pid, 0x05C4 | 0x09CC | 0x0BA0 | 0x0CE6 | 0x0DF2))
+                    || matches!(c.vid, 0x37D7 | 0x20BC | 0x20DD | 0x2DC8)
+            })
     }
 
-    pub fn poll_all_vendors(&self) -> Vec<PolledDevice> {
-        poll_claimed(self.claimed.iter())
+    pub fn poll_all_vendors(&mut self) -> Vec<PolledDevice> {
+        let mut out = poll_claimed(self.claimed.iter());
+        let mut flagship_vp = self.claimed_vp.clone();
+        let extra = drivers::poll_flagship(&self.unclaimed, &mut flagship_vp);
+        for d in extra {
+            if !out.iter().any(|x| x.key == d.key) {
+                out.push(d);
+            }
+        }
+        out.sort_by(|a, b| a.kind.order().cmp(&b.kind.order()).then_with(|| a.name.cmp(&b.name)));
+        out
     }
 
     pub fn poll_plugins(&self, ids: &[String]) -> Vec<PolledDevice> {
@@ -108,17 +134,44 @@ impl Inventory {
     }
 
     pub fn poll_gamepads(&self) -> Vec<PolledDevice> {
-        poll_claimed(self.claimed.iter().filter(|c| c.kind == Kind::Gamepad))
+        let mut out = poll_claimed(self.claimed.iter().filter(|c| c.kind == Kind::Gamepad));
+        let mut vp = self.claimed_vp.clone();
+        drivers::flagship::poll_playstation(&self.unclaimed, &mut vp, &mut out);
+        drivers::families::poll_dedicated_chinese_gamepads(&self.unclaimed, &mut vp, &mut out);
+        out
     }
 
-    pub fn poll_fallbacks(&self, vendor_states: &[PolledDevice]) -> Vec<PolledDevice> {
+    pub fn poll_fallbacks(&mut self, vendor_states: &[PolledDevice]) -> Vec<PolledDevice> {
         let mut seen_names: Vec<String> = vendor_states
             .iter()
             .map(|s| s.name.trim().to_lowercase())
             .collect();
         let mut out = Vec::new();
+        let mut claimed_vp = self.claimed_vp.clone();
+        // 大厂通用驱动已识别的 VID:PID 不再交给标准 HID / 自动探测重复扫
+        for d in vendor_states {
+            if let Some(hex) = d.key.split(':').nth(1) {
+                if let Ok(pid) = u16::from_str_radix(hex, 16) {
+                    let vid = match d.plugin_id.as_str() {
+                        "logitech-hidpp" => 0x046D,
+                        "razer-hid" => 0x1532,
+                        "playstation-hid" => 0x054C,
+                        "corsair-hid" | "corsair-bragi" => 0x1B1C,
+                        "steelseries-hid" => 0x1038,
+                        "hyperx-hid" => 0x03F0,
+                        "flydigi-hid" => 0x37D7,
+                        "beitong-hid" => 0x20BC,
+                        "rapoo-vt" => 0x24AE,
+                        _ => 0,
+                    };
+                    if vid != 0 {
+                        claimed_vp.insert((vid, pid));
+                    }
+                }
+            }
+        }
 
-        // 1. 蓝牙（BLE GATT 0x180F / 经典蓝牙 HFP）
+        // 1. 蓝牙（BLE GATT 0x180F / 经典蓝牙 HFP + TWS RFCOMM 多仓）
         for d in poll_bluetooth() {
             let low = d.name.trim().to_lowercase();
             if !seen_names.contains(&low) {
@@ -127,23 +180,112 @@ impl Inventory {
             }
         }
         // 2. 标准 HID 电量字段
-        for d in poll_standard_hid(&self.unclaimed, &seen_names) {
+        for d in poll_standard_hid(&self.unclaimed, &claimed_vp, &seen_names) {
             let low = d.name.trim().to_lowercase();
             if !seen_names.contains(&low) {
                 seen_names.push(low);
                 out.push(d);
             }
         }
-        // 3. XInput（Xbox 手柄与耳机）
-        for d in poll_xbox(&seen_names) {
+        // 3. Xbox：优先 WinRT Windows.Gaming.Input 真实 1% 电量，再以 XInput 兜底
+        let wgi = drivers::flagship::poll_xbox_wgi(&claimed_vp);
+        let has_wgi = !wgi.is_empty();
+        for d in wgi {
             let low = d.name.trim().to_lowercase();
             if !seen_names.contains(&low) {
                 seen_names.push(low);
                 out.push(d);
+            }
+        }
+        if !has_wgi {
+            for d in poll_xbox(&seen_names) {
+                let low = d.name.trim().to_lowercase();
+                if !seen_names.contains(&low) {
+                    seen_names.push(low);
+                    out.push(d);
+                }
+            }
+        }
+        // 4. 可选：未知外设安全公模协议族自动探测（默认关闭，仅精确布局匹配）
+        if self.auto_detect_enabled {
+            for d in self.auto_detector.poll_unknown(&self.unclaimed, &claimed_vp, &seen_names) {
+                let low = d.name.trim().to_lowercase();
+                if !seen_names.contains(&low) {
+                    seen_names.push(low);
+                    out.push(d);
+                }
             }
         }
         out
     }
+}
+
+/// 生成完整硬件诊断报告（供 `--dump` CLI 与设置中心一键导出，零隐私泄露）。
+pub fn dump_diagnostics() -> String {
+    let mut out = String::with_capacity(4096);
+    out.push_str("=== WirelessMonitor 硬件诊断报告 ===\n");
+    out.push_str(&format!("版本: {}\n\n", env!("CARGO_PKG_VERSION")));
+    out.push_str("--- 1. HID 设备集合 ---\n");
+    if let Some(paths) = hid::interface_paths() {
+        for c in hid::enumerate_paths(&paths) {
+            let iface = c
+                .iface
+                .map(|m| format!("MI_{m:02X}"))
+                .unwrap_or_else(|| "MI_--".into());
+            out.push_str(&format!(
+                "{:04X}:{:04X}  {}  页={:04X} 用途={:04X}  输入={} 输出={} 特征={}  {}\n",
+                c.vid,
+                c.pid,
+                iface,
+                c.usage_page,
+                c.usage,
+                c.in_len,
+                c.out_len,
+                c.feat_len,
+                hid::product_string(&c)
+            ));
+        }
+    } else {
+        out.push_str("(无法枚举 HID 接口)\n");
+    }
+    out.push_str("\n--- 2. 已识别无线设备与电量 ---\n");
+    let mut inv = Inventory {
+        auto_detect_enabled: true,
+        ..Inventory::default()
+    };
+    inv.refresh(true);
+    let mut all = inv.poll_all_vendors();
+    all.extend(inv.poll_fallbacks(&all));
+    if all.is_empty() {
+        out.push_str("(当前未发现无线设备)\n");
+    } else {
+        for d in all {
+            let pct = d
+                .reading
+                .as_ref()
+                .and_then(|r| r.percent)
+                .map(|p| format!("{p}%"))
+                .unwrap_or_else(|| "未读到".into());
+            let chg = if d.reading.as_ref().is_some_and(|r| r.charging) { " 充电中" } else { "" };
+            let sub = d
+                .reading
+                .as_ref()
+                .and_then(|r| r.sub_cells.as_deref())
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "{}  [{} | {} | {}]  {}{}{}\n",
+                d.name,
+                d.plugin_id,
+                d.kind.label(),
+                d.link.label(),
+                pct,
+                chg,
+                sub
+            ));
+        }
+    }
+    out
 }
 
 /// 将属于同一逻辑设备的全部集合（含 2.4G 与 USB 有线）合并为一个 `Claimed`。
@@ -232,10 +374,14 @@ fn poll_claimed<'a>(iter: impl Iterator<Item = &'a Claimed>) -> Vec<PolledDevice
 // 标准 HID 电量兜底
 // ---------------------------------------------------------------------------
 
-fn poll_standard_hid(collections: &[HidCollection], taken: &[String]) -> Vec<PolledDevice> {
+fn poll_standard_hid(
+    collections: &[HidCollection],
+    claimed_vp: &BTreeSet<(u16, u16)>,
+    taken: &[String],
+) -> Vec<PolledDevice> {
     let mut by_vp: BTreeMap<(u16, u16), Vec<&HidCollection>> = BTreeMap::new();
     for c in collections {
-        if c.vid != 0 {
+        if c.vid != 0 && !claimed_vp.contains(&(c.vid, c.pid)) {
             by_vp.entry((c.vid, c.pid)).or_default().push(c);
         }
     }
@@ -373,6 +519,7 @@ struct BtMain {
     name: String,
     class: Option<u32>,
     connected: Option<bool>,
+    bt_addr: Option<u64>,
 }
 
 struct BtBat {
@@ -413,6 +560,15 @@ pub fn poll_bluetooth() -> Vec<PolledDevice> {
                     if let Some(c) = unsafe { uint32_prop(dev, &KEY_CLASS_OF_DEVICE) } {
                         slot.class = Some(c);
                     }
+                    if b.len() >= 24 && b[..12].eq_ignore_ascii_case(b"BTHENUM\\DEV_") {
+                        if let Some(hex) = inst.get(12..24) {
+                            if let Ok(addr) = u64::from_str_radix(hex, 16) {
+                                if addr != 0 {
+                                    slot.bt_addr = Some(addr);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             let Some(percent) = battery else { continue };
@@ -431,6 +587,20 @@ pub fn poll_bluetooth() -> Vec<PolledDevice> {
             bats.insert(container, BtBat { name, percent, connected: conn });
         }
     }
+
+    // 收集已连接的经典蓝牙设备地址，对 Nothing / Sony / Galaxy Buds / Soundcore 补充多仓 RFCOMM 电量
+    let connected_classic: Vec<(u64, String)> = mains
+        .values()
+        .filter_map(|m| {
+            if m.connected == Some(true) {
+                let addr = m.bt_addr?;
+                let cleaned = clean_bt_name(&m.name);
+                (!cleaned.is_empty()).then_some((addr, cleaned))
+            } else {
+                None
+            }
+        })
+        .collect();
 
     let mut out: Vec<PolledDevice> = Vec::new();
     for (container, node) in bats {
@@ -456,6 +626,16 @@ pub fn poll_bluetooth() -> Vec<PolledDevice> {
             link: Link::Bluetooth,
             reading: Some(Reading::new(node.percent).online(Some(true))),
         });
+    }
+
+    // 用 RFCOMM 多仓读取结果升级已有蓝牙条目或补充 Windows 未暴露电量的蓝牙耳机
+    for rich in drivers::bt_audio::enrich_bt_audio(&connected_classic) {
+        if let Some(existing) = out.iter_mut().find(|d| d.name.eq_ignore_ascii_case(&rich.name)) {
+            existing.reading = rich.reading;
+            existing.kind = Kind::Headset;
+        } else {
+            out.push(rich);
+        }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
@@ -589,7 +769,7 @@ mod tests {
 
     fn keyboard(pid: u16) -> HidCollection {
         HidCollection {
-            path: vec![], vid: 0x320F, pid, usage_page: 0xFF1C, usage: 146,
+            path: vec![], vid: 0x320F, pid, iface: Some(0), usage_page: 0xFF1C, usage: 146,
             in_len: 9, out_len: 8, feat_len: 0,
         }
     }

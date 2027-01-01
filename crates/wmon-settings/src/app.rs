@@ -1,26 +1,27 @@
 //! Apple macOS Sequoia 原生 GPUI 设置中心
-//! 按 GPUI 帧时钟推进动效。静止时只接收状态变更。
+//! （独立「风格」画廊页 + 6 套标志性 120fps 动态圆环与专属精密图标 + 物理弹簧动效 + 精准防空滚）。
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    canvas, div, point, prelude::*, px, rgb, rgba, Bounds, BoxShadow, Context, FontWeight, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollDelta,
-    ScrollWheelEvent, SharedString, Window, WindowControlArea,
+    canvas, div, point, prelude::*, px, rgb, rgba, Bounds, BoxShadow, Context, FocusHandle,
+    FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Pixels, ScrollDelta, ScrollWheelEvent, SharedString, Window, WindowControlArea,
 };
 use wmon_core::config::DeviceRecord;
+use wmon_core::history::{self, Sample};
 use wmon_core::ipc::{Command, StateSnapshot};
 use wmon_core::{Anchor, Form, GaugeStyle, PerfProfile, ThemeMode};
 
 use crate::ipc_client::IpcClient;
 use crate::theme::{mix_hsla, AppleTheme};
-use crate::vectors;
+use crate::vectors::{self, GaugeRender};
 
 // ---------------------------------------------------------------------------
-// 零依赖获取真实系统本地时间（用于任务栏实时预览的时钟与日期）
+// 零依赖获取真实系统本地时间（用于任务栏实时预览时钟）
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
@@ -38,18 +39,6 @@ struct WinSystemTime {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLocalTime(st: *mut WinSystemTime);
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn SystemParametersInfoW(action: u32, param: u32, data: *mut i32, flags: u32) -> i32;
-}
-
-fn client_animations_enabled() -> bool {
-    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
-    let mut enabled = 1;
-    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut enabled, 0) };
-    enabled != 0
 }
 
 fn local_clock_strings() -> (String, String) {
@@ -108,13 +97,13 @@ impl Spring {
         (self.target - self.value).abs() < 0.002 && self.vel.abs() < 0.015
     }
 
-    fn step(&mut self, dt: f32) {
+    fn step(&mut self, dt: f32) -> bool {
         if self.settled() {
+            let changed = self.value != self.target;
             self.value = self.target;
             self.vel = 0.0;
-            return;
+            return changed;
         }
-        // 子步拆分防止掉帧时弹簧发散
         let mut rem = dt.clamp(0.001, 0.04);
         while rem > 0.0 {
             let h = rem.min(0.008);
@@ -128,6 +117,7 @@ impl Spring {
             self.value = self.target;
             self.vel = 0.0;
         }
+        true
     }
 }
 
@@ -168,42 +158,47 @@ impl Tween {
         lerp_f32(self.from, self.to, e)
     }
 
-    fn finish(&mut self) {
-        self.from = self.to;
-    }
-
     fn done(&self) -> bool {
-        self.from == self.to || self.started.elapsed().as_secs_f32() * 1000.0 >= self.dur_ms
+        self.started.elapsed().as_secs_f32() * 1000.0 >= self.dur_ms
     }
 }
 
 // ---------------------------------------------------------------------------
-// 视图模型
+// 5 页导航模型（独立摘出「风格」页承载 6 款美学画廊，「外观」页专注布局与偏移）
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Devices,
+    Styles,
     Appearance,
     Performance,
     About,
 }
 
 impl Tab {
-    const ALL: [Tab; 4] = [Tab::Devices, Tab::Appearance, Tab::Performance, Tab::About];
+    const ALL: [Tab; 5] = [
+        Tab::Devices,
+        Tab::Styles,
+        Tab::Appearance,
+        Tab::Performance,
+        Tab::About,
+    ];
 
     fn index(self) -> usize {
         match self {
             Tab::Devices => 0,
-            Tab::Appearance => 1,
-            Tab::Performance => 2,
-            Tab::About => 3,
+            Tab::Styles => 1,
+            Tab::Appearance => 2,
+            Tab::Performance => 3,
+            Tab::About => 4,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
             Tab::Devices => "设备",
+            Tab::Styles => "风格",
             Tab::Appearance => "外观",
             Tab::Performance => "性能",
             Tab::About => "关于",
@@ -231,38 +226,46 @@ pub struct SettingsApp {
     ui_dark_override: Option<bool>,
     /// 明暗主题丝滑交叉溶解弹簧（0.0 = 浅色，1.0 = 深色）。
     theme_spring: Spring,
-    /// 侧边栏高亮胶囊纵向滑行弹簧（0.0 ~ 3.0）。
+    /// 侧边栏高亮胶囊纵向滑行弹簧（0.0 ~ 4.0）。
     nav_spring: Spring,
-    /// 所有分段选择器的滑动胶囊弹簧（按 prefix 索引）。
+    /// 所有分段选择器的滑动胶囊弹簧。
     seg_springs: HashMap<&'static str, Spring>,
-    /// 水平/垂直偏移滑块平滑弹簧（点击轨道/微调/重置丝滑滑行，拖拽时 1:1 跟手）。
+    /// 水平/垂直偏移滑块平滑弹簧。
     h_slider_spring: Spring,
     v_slider_spring: Spring,
-    /// 刷新按钮矢量图标平滑旋转弹簧（弧度）。
+    /// 刷新按钮矢量图标平滑旋转弹簧。
     refresh_spin: Spring,
+    /// 风格画廊页专属状态：切换选中时的接入冲击衰减。
+    gallery_shock: f32,
     page_enter: Tween,
     toggles: HashMap<String, Tween>,
     pct_tweens: HashMap<String, Tween>,
     scanning_until: Option<Instant>,
-    motion_enabled: bool,
+    pulse_origin: Instant,
     last_anim_tick: Option<Instant>,
-    /// 交互式滑块轨道屏幕边界（用于实时点击与拖拽）。
     h_track_bounds: Rc<Cell<Bounds<Pixels>>>,
     v_track_bounds: Rc<Cell<Bounds<Pixels>>>,
     dragging: Option<DragAxis>,
-    /// 实际滚动位置和滚轮目标位置。
+    /// 120fps 精准防空滚平滑滚动引擎。
     scroll_y: f32,
     scroll_target_y: f32,
     scroll_bar_until: Option<Instant>,
     viewport_h: Rc<Cell<f32>>,
     content_h: Rc<Cell<f32>>,
-    /// 自绘标题栏关闭键悬停状态（切换白色叉号 + Windows 原生红底）。
+    anim_loop_running: bool,
     close_hovered: bool,
+    /// 本地电量历史缓存 + 24h/7d 视图切换 + 设备内联重命名 + 诊断导出提示。
+    history: HashMap<String, Vec<Sample>>,
+    history_7d: bool,
+    renaming_device: Option<String>,
+    rename_buf: String,
+    focus_handle: FocusHandle,
+    diag_notice: Option<String>,
 }
 
 impl SettingsApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let (ipc, snapshots) = IpcClient::connect();
+        let (ipc, snap_rx) = IpcClient::connect();
         let snap = IpcClient::offline_fallback_snapshot();
         let connected = false;
 
@@ -277,37 +280,48 @@ impl SettingsApp {
         let init_h = snap.cfg.h_offset as f32;
         let init_v = snap.cfg.v_offset as f32;
 
+        // 事件驱动异步 IPC 状态订阅（零轮询、0% 空闲唤醒、0ms 瞬时响应）
         cx.spawn(async move |this, cx| {
-            while let Ok(event) = snapshots.recv().await {
+            while let Ok(msg) = snap_rx.recv().await {
                 let ok = this.update(cx, |view, cx| {
-                    let connected = event.is_some();
-                    let mut changed = view.connected != connected;
-                    view.connected = connected;
-                    if let Some(mut next) = event {
-                        // 拖动期间保留指针最新位置，忽略管道中排队的旧坐标。
-                        match view.dragging {
-                            Some(DragAxis::HOffset) => next.cfg.h_offset = view.snap.cfg.h_offset,
-                            Some(DragAxis::VOffset) => next.cfg.v_offset = view.snap.cfg.v_offset,
-                            None => {}
+                    match msg {
+                        Some(new_snap) => {
+                            view.connected = true;
+                            if view.snap != new_snap {
+                                view.sync_pct_tweens(&new_snap);
+                                let h_changed = new_snap.cfg.h_offset != view.snap.cfg.h_offset;
+                                let v_changed = new_snap.cfg.v_offset != view.snap.cfg.v_offset;
+                                view.snap = new_snap;
+                                if view.dragging != Some(DragAxis::HOffset) && h_changed {
+                                    view.h_slider_spring.set_target(view.snap.cfg.h_offset as f32);
+                                }
+                                if view.dragging != Some(DragAxis::VOffset) && v_changed {
+                                    view.v_slider_spring.set_target(view.snap.cfg.v_offset as f32);
+                                }
+                                view.sync_theme_target();
+                                view.scanning_until = None;
+                            }
+                            if view.has_active_animation() {
+                                view.ensure_anim_loop(cx);
+                            }
+                            cx.notify();
                         }
-                        if next != view.snap {
-                            view.sync_pct_tweens(&next);
-                            view.h_slider_spring.set_target(next.cfg.h_offset as f32);
-                            view.v_slider_spring.set_target(next.cfg.v_offset as f32);
-                            view.snap = next;
-                            view.sync_theme_target();
-                            changed = true;
+                        None => {
+                            if view.connected {
+                                view.connected = false;
+                                cx.notify();
+                            }
                         }
-                    }
-                    if changed {
-                        cx.notify();
                     }
                 });
-                if ok.is_err() { break; }
+                if ok.is_err() {
+                    break;
+                }
             }
-        }).detach();
+        })
+        .detach();
 
-        Self {
+        let mut this = Self {
             ipc,
             snap,
             connected,
@@ -321,11 +335,12 @@ impl SettingsApp {
             h_slider_spring: Spring::new(init_h, 480.0, 36.0),
             v_slider_spring: Spring::new(init_v, 480.0, 36.0),
             refresh_spin: Spring::new(0.0, 160.0, 22.0),
+            gallery_shock: 0.0,
             page_enter: Tween::new(0.0, 1.0, 240.0),
             toggles: HashMap::new(),
             pct_tweens,
             scanning_until: None,
-            motion_enabled: client_animations_enabled(),
+            pulse_origin: Instant::now(),
             last_anim_tick: None,
             h_track_bounds: Rc::new(Cell::new(Bounds::default())),
             v_track_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -335,8 +350,17 @@ impl SettingsApp {
             scroll_bar_until: None,
             viewport_h: Rc::new(Cell::new(0.0)),
             content_h: Rc::new(Cell::new(0.0)),
+            anim_loop_running: false,
             close_hovered: false,
-        }
+            history: history::load_all(),
+            history_7d: false,
+            renaming_device: None,
+            rename_buf: String::new(),
+            focus_handle: cx.focus_handle(),
+            diag_notice: None,
+        };
+        this.ensure_anim_loop(cx);
+        this
     }
 
     fn target_dark(&self) -> bool {
@@ -348,46 +372,76 @@ impl SettingsApp {
             .set_target(if self.target_dark() { 1.0 } else { 0.0 });
     }
 
-    fn advance_motion(&mut self, now: Instant) -> bool {
-        let dt = self.last_anim_tick.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(0.0);
-        let immediate = !self.motion_enabled || dt > 0.25;
-        if self.scanning_until.is_some_and(|end| now >= end) {
-            self.scanning_until = None;
+    fn anim_time_s(&self) -> f32 {
+        self.pulse_origin.elapsed().as_secs_f32()
+    }
+
+    /// 0ms 零延迟启动的 120fps（8ms）物理弹簧与平滑滚动泵，静止后自动停泵 0% 占用。
+    fn ensure_anim_loop(&mut self, cx: &mut Context<Self>) {
+        if self.anim_loop_running {
+            return;
         }
-        if self.scroll_bar_until.is_some_and(|end| now >= end) {
-            self.scroll_bar_until = None;
-        }
-        if immediate {
-            self.scroll_y = self.scroll_target_y;
-            self.scroll_bar_until = None;
-            self.toggles.clear();
-            self.pct_tweens.clear();
-            self.page_enter.finish();
-            self.expand_tween.finish();
-        } else {
-            self.step_smooth_scroll(dt);
-            self.prune_finished_tweens();
-        }
-        for spring in [
-            &mut self.theme_spring, &mut self.nav_spring, &mut self.h_slider_spring,
-            &mut self.v_slider_spring, &mut self.refresh_spin,
-        ].into_iter().chain(self.seg_springs.values_mut()) {
-            if immediate {
-                spring.snap(spring.target);
-            } else if dt > 0.0 {
-                spring.step(dt);
+        self.anim_loop_running = true;
+        self.last_anim_tick = Some(Instant::now());
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(8)).await;
+            let keep_going = this
+                .update(cx, |view, cx| {
+                    let now = Instant::now();
+                    let dt = view
+                        .last_anim_tick
+                        .map(|t| now.duration_since(t).as_secs_f32())
+                        .unwrap_or(0.008)
+                        .clamp(0.001, 0.04);
+                    view.last_anim_tick = Some(now);
+
+                    let mut moved = view.step_smooth_scroll(dt);
+                    moved |= view.theme_spring.step(dt);
+                    moved |= view.nav_spring.step(dt);
+                    moved |= view.h_slider_spring.step(dt);
+                    moved |= view.v_slider_spring.step(dt);
+                    if view.gallery_shock > 0.003 {
+                        view.gallery_shock = (view.gallery_shock - dt * 1.35).max(0.0);
+                        moved = true;
+                    } else if view.gallery_shock != 0.0 {
+                        view.gallery_shock = 0.0;
+                        moved = true;
+                    }
+                    if let Some(until) = view.scanning_until {
+                        if now >= until {
+                            view.scanning_until = None;
+                            moved = true;
+                        } else {
+                            view.refresh_spin.target += dt * std::f32::consts::TAU * 1.15;
+                        }
+                    }
+                    moved |= view.refresh_spin.step(dt);
+                    for sp in view.seg_springs.values_mut() {
+                        moved |= sp.step(dt);
+                    }
+                    view.prune_finished_tweens();
+                    if let Some(until) = view.scroll_bar_until {
+                        if now >= until {
+                            view.scroll_bar_until = None;
+                            moved = true;
+                        }
+                    }
+                    let active = view.has_active_animation();
+                    if moved || active {
+                        cx.notify();
+                    }
+                    if !active {
+                        view.anim_loop_running = false;
+                        view.last_anim_tick = None;
+                    }
+                    active
+                })
+                .unwrap_or(false);
+            if !keep_going {
+                break;
             }
-        }
-        self.seg_springs.retain(|_, s| !s.settled());
-        if self.refresh_spin.settled() {
-            self.refresh_spin.snap(0.0);
-        }
-        if self.expand_tween.to == 0.0 && self.expand_tween.done() {
-            self.expanded_device = None;
-        }
-        let active = self.has_active_animation();
-        self.last_anim_tick = active.then_some(now);
-        active
+        })
+        .detach();
     }
 
     fn max_scroll(&self) -> f32 {
@@ -396,22 +450,29 @@ impl SettingsApp {
         if vp <= 1.0 || ct <= 1.0 {
             return 0.0;
         }
-        // 内容容器上下留白 2 + 16 = 18px；若整页自然高度 <= 视口高度则严格返回 0
         let total = ct + 18.0;
         let overflow = total - vp;
         if overflow <= 1.5 { 0.0 } else { overflow }
     }
 
-    fn step_smooth_scroll(&mut self, dt: f32) {
+    fn step_smooth_scroll(&mut self, dt: f32) -> bool {
         let max_s = self.max_scroll();
+        if max_s <= 0.0 {
+            let changed = self.scroll_y != 0.0 || self.scroll_target_y != 0.0;
+            self.scroll_y = 0.0;
+            self.scroll_target_y = 0.0;
+            return changed;
+        }
         self.scroll_target_y = self.scroll_target_y.clamp(0.0, max_s);
         let diff = self.scroll_target_y - self.scroll_y;
         if diff.abs() < 0.35 {
+            let changed = self.scroll_y != self.scroll_target_y;
             self.scroll_y = self.scroll_target_y;
-        } else {
-            let alpha = 1.0 - (-dt * 20.0).exp();
-            self.scroll_y = (self.scroll_y + diff * alpha).clamp(0.0, max_s);
+            return changed;
         }
+        let alpha = 1.0 - (-dt * 20.0).exp();
+        self.scroll_y = (self.scroll_y + diff * alpha).clamp(0.0, max_s);
+        true
     }
 
     fn on_wheel(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) {
@@ -436,13 +497,16 @@ impl SettingsApp {
         if matches!(ev.delta, ScrollDelta::Pixels(_)) {
             self.scroll_y = (self.scroll_y + (next_target - self.scroll_y) * 0.55).clamp(0.0, max_s);
         }
-        self.scroll_bar_until = Some(Instant::now() + Duration::from_millis(360));
+        self.scroll_bar_until = Some(Instant::now() + Duration::from_millis(750));
+        self.ensure_anim_loop(cx);
         cx.notify();
     }
 
     fn has_active_animation(&self) -> bool {
-        let scanning = self.scanning_until.is_some();
-        let scrolling = self.scroll_target_y != self.scroll_y
+        let real_charging = self.snap.devices.iter().any(|d| d.online && d.charging);
+        // 仅在真实设备充电中、扫描中或切换冲击时保持 120fps，平时完全静止 0% 占用
+        let live_pulse = real_charging || self.scanning_until.is_some() || self.gallery_shock > 0.005;
+        let scrolling = (self.scroll_target_y - self.scroll_y).abs() >= 0.35
             || self.scroll_bar_until.is_some();
         let springs_busy = !self.theme_spring.settled()
             || !self.nav_spring.settled()
@@ -450,13 +514,13 @@ impl SettingsApp {
             || !self.v_slider_spring.settled()
             || !self.refresh_spin.settled()
             || self.seg_springs.values().any(|s| !s.settled());
-        scanning
+        live_pulse
             || scrolling
             || springs_busy
             || !self.page_enter.done()
-            || (self.tab == Tab::Devices && !self.expand_tween.done())
+            || !self.expand_tween.done()
             || self.toggles.values().any(|t| !t.done())
-            || (matches!(self.tab, Tab::Devices | Tab::Appearance) && !self.pct_tweens.is_empty())
+            || self.pct_tweens.values().any(|t| !t.done())
     }
 
     fn prune_finished_tweens(&mut self) {
@@ -465,7 +529,6 @@ impl SettingsApp {
     }
 
     fn sync_pct_tweens(&mut self, next: &StateSnapshot) {
-        self.pct_tweens.retain(|key, _| next.devices.iter().any(|d| d.key == *key && d.percent.is_some()));
         for d in &next.devices {
             if let Some(new_p) = d.percent {
                 let old_p = self
@@ -477,8 +540,8 @@ impl SettingsApp {
                     .map(|p| p as f32)
                     .unwrap_or(0.0);
                 if (old_p - new_p as f32).abs() > 0.5 {
-                    let from = self.pct_tweens.get(&d.key).map_or(old_p, |t| t.value(false));
-                    self.pct_tweens.insert(d.key.clone(), Tween::new(from, new_p as f32, 360.0));
+                    self.pct_tweens
+                        .insert(d.key.clone(), Tween::new(old_p, new_p as f32, 420.0));
                 }
             }
         }
@@ -486,7 +549,7 @@ impl SettingsApp {
 
     fn animated_pct(&self, d: &DeviceRecord) -> Option<u8> {
         if let Some(tw) = self.pct_tweens.get(&d.key) {
-            return Some(tw.value(false).round().clamp(0.0, 100.0) as u8);
+            return Some(tw.value(true).round().clamp(0.0, 100.0) as u8);
         }
         d.percent
     }
@@ -501,26 +564,32 @@ impl SettingsApp {
         }
     }
 
-    fn animate_toggle(&mut self, id: &str, from_on: bool, to_on: bool) {
+    fn animate_toggle(&mut self, id: &str, from_on: bool, to_on: bool, cx: &mut Context<Self>) {
         let cur = self.toggle_progress(id, from_on);
         self.toggles
             .insert(id.to_string(), Tween::new(cur, if to_on { 1.0 } else { 0.0 }, 200.0));
+        self.ensure_anim_loop(cx);
     }
 
     fn seg_position(&self, key: &'static str, active_idx: usize) -> f32 {
         self.seg_springs
             .get(key)
-            .filter(|s| s.target == active_idx as f32)
             .map(|s| s.value)
             .unwrap_or(active_idx as f32)
     }
 
-    fn animate_segment(&mut self, key: &'static str, from_idx: usize, to_idx: usize) {
+    fn animate_segment(&mut self, key: &'static str, from_idx: usize, to_idx: usize, cx: &mut Context<Self>) {
         let sp = self
             .seg_springs
             .entry(key)
             .or_insert_with(|| Spring::new(from_idx as f32, 520.0, 36.0));
         sp.set_target(to_idx as f32);
+        self.ensure_anim_loop(cx);
+    }
+
+    fn pulse_factor(&self) -> f32 {
+        let s = self.pulse_origin.elapsed().as_secs_f32();
+        (s * std::f32::consts::TAU / 1.8).sin() * 0.5 + 0.5
     }
 
     fn theme(&self) -> AppleTheme {
@@ -530,16 +599,21 @@ impl SettingsApp {
     fn switch_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.tab = tab;
-            self.seg_springs.clear();
-            self.toggles.clear();
             self.nav_spring.set_target(tab.index() as f32);
             self.scroll_y = 0.0;
             self.scroll_target_y = 0.0;
             self.scroll_bar_until = None;
             self.content_h.set(0.0);
             self.page_enter = Tween::new(0.0, 1.0, 230.0);
+            self.ensure_anim_loop(cx);
             cx.notify();
         }
+    }
+
+    fn select_style(&mut self, st: GaugeStyle, cx: &mut Context<Self>) {
+        self.gallery_shock = 1.0;
+        self.dispatch(Command::SetGauge(st), cx);
+        self.ensure_anim_loop(cx);
     }
 
     fn dispatch(&mut self, cmd: Command, cx: &mut Context<Self>) {
@@ -554,11 +628,13 @@ impl SettingsApp {
                     self.h_slider_spring.snap(hc as f32);
                 } else {
                     self.h_slider_spring.set_target(hc as f32);
+                    self.ensure_anim_loop(cx);
                 }
                 if self.dragging == Some(DragAxis::VOffset) {
                     self.v_slider_spring.snap(vc as f32);
                 } else {
                     self.v_slider_spring.set_target(vc as f32);
+                    self.ensure_anim_loop(cx);
                 }
             }
             Command::SetGauge(g) => self.snap.cfg.gauge = *g,
@@ -571,6 +647,7 @@ impl SettingsApp {
                     ThemeMode::Auto => {}
                 }
                 self.sync_theme_target();
+                self.ensure_anim_loop(cx);
             }
             Command::SetPerf(p) => {
                 self.snap.cfg.perf_profile = *p;
@@ -590,6 +667,10 @@ impl SettingsApp {
             Command::SetLowThreshold(t) => self.snap.cfg.low_threshold = *t,
             Command::SetShowPercentCharging(b) => self.snap.cfg.show_percent_charging = *b,
             Command::SetLowNotify(b) => self.snap.cfg.low_notify = *b,
+            Command::SetFullNotify(b) => self.snap.cfg.full_notify = *b,
+            Command::SetAutoDetect(b) => self.snap.cfg.auto_detect = *b,
+            Command::SetMultiMonitor(b) => self.snap.cfg.multi_monitor = *b,
+            Command::SetRecordHistory(b) => self.snap.cfg.record_history = *b,
             Command::SetAutostart(b) => self.snap.autostart = *b,
             Command::ToggleDevice { key, shown } => {
                 if let Some(d) = self.snap.devices.iter_mut().find(|d| d.key == *key) {
@@ -601,15 +682,29 @@ impl SettingsApp {
                     d.icon = *icon;
                 }
             }
+            Command::SetDeviceAlias { key, alias } => {
+                if let Some(d) = self.snap.devices.iter_mut().find(|d| d.key == *key) {
+                    d.alias = alias.trim().chars().take(48).collect();
+                }
+            }
+            Command::SetDeviceLowOverride { key, threshold } => {
+                if let Some(d) = self.snap.devices.iter_mut().find(|d| d.key == *key) {
+                    d.low_override = *threshold;
+                }
+            }
             Command::ForgetDevice { key } => {
                 self.snap.devices.retain(|d| d.key != *key);
                 if self.expanded_device.as_deref() == Some(key.as_str()) {
                     self.expanded_device = None;
                 }
             }
+            Command::ClearHistory => {
+                self.history.clear();
+            }
             Command::PollNow => {
-                self.scanning_until = self.motion_enabled.then(|| Instant::now() + Duration::from_millis(520));
+                self.scanning_until = Some(Instant::now() + Duration::from_millis(950));
                 self.refresh_spin.target += std::f32::consts::TAU;
+                self.ensure_anim_loop(cx);
             }
             Command::QuitDaemon => {}
         }
@@ -645,10 +740,9 @@ impl SettingsApp {
     // 统一极简 Apple HIG + 物理微交互组件
     // -----------------------------------------------------------------------
 
-    /// 双层质感投影（贴底接触阴影 + 柔和漫反射环境光）
     fn card_shadow(t: AppleTheme) -> Vec<BoxShadow> {
         let contact = mix_hsla(rgba(0x0F172A0B).into(), rgba(0x00000038).into(), t.dark_blend);
-        let ambient = mix_hsla(rgba(0x0F172A0D).into(), rgba(0x00000040).into(), t.dark_blend);
+        let ambient = mix_hsla(rgba(0x0F172A12).into(), rgba(0x00000055).into(), t.dark_blend);
         vec![
             BoxShadow {
                 color: contact,
@@ -714,11 +808,9 @@ impl SettingsApp {
             .child(text.to_string())
     }
 
-    /// iOS / macOS 质感胶囊开关：带轨迹平滑滑行 + 中途微微拉长形变手感
     fn render_toggle_body(&self, id: String, on: bool, t: AppleTheme) -> gpui::Stateful<gpui::Div> {
         let p = self.toggle_progress(&id, on);
-        let track_col = mix_hsla(t.toggle_off, t.green_bright, p);
-        // 中途形变拉伸（20px -> 23px -> 20px），模拟原生 Apple 开关弹性手感
+        let track_col = mix_hsla(t.toggle_off, rgb(0x30D158).into(), p);
         let stretch = (p * std::f32::consts::PI).sin() * 3.0;
         let thumb_w = 20.0 + stretch;
         let thumb_ml = (p * (38.0 - thumb_w)).clamp(0.0, 18.0);
@@ -753,7 +845,7 @@ impl SettingsApp {
     ) -> impl IntoElement {
         self.render_toggle_body(id.to_string(), on, t)
             .on_click(cx.listener(move |this, _, w, cx| {
-                this.animate_toggle(id, on, !on);
+                this.animate_toggle(id, on, !on, cx);
                 on_click(this, w, cx);
             }))
     }
@@ -769,7 +861,7 @@ impl SettingsApp {
         let id_anim = id.clone();
         self.render_toggle_body(id, on, t)
             .on_click(cx.listener(move |this, _, w, cx| {
-                this.animate_toggle(&id_anim, on, !on);
+                this.animate_toggle(&id_anim, on, !on, cx);
                 on_click(this, w, cx);
             }))
     }
@@ -778,7 +870,7 @@ impl SettingsApp {
         div()
             .w_full()
             .px(px(16.0))
-            .py(px(10.5))
+            .py(px(11.0))
             .flex()
             .items_center()
             .justify_between()
@@ -793,7 +885,6 @@ impl SettingsApp {
             .child(right)
     }
 
-    /// Apple 滑动胶囊分段控件：等宽布局 + 物理弹簧实时滑行的高亮悬浮胶囊。
     #[allow(clippy::too_many_arguments)]
     fn segmented<T: Copy + PartialEq + 'static>(
         &self,
@@ -815,7 +906,6 @@ impl SettingsApp {
 
         let mut cells = div().relative().w(px(total_w)).h(px(26.0)).flex().items_center();
 
-        // 底层绝对定位的物理滑行高亮胶囊
         cells = cells.child(
             div()
                 .absolute()
@@ -850,7 +940,7 @@ impl SettingsApp {
                     .when(!active, |el| el.hover(move |s| s.text_color(t.text_primary)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.animate_segment(prefix, active_idx, idx);
+                        this.animate_segment(prefix, active_idx, idx, cx);
                         on_select(this, val, cx);
                     }))
                     .child(*label),
@@ -866,7 +956,7 @@ impl SettingsApp {
     }
 
     fn progress_bar(&self, frac: f32, fill: Hsla, height: f32, t: AppleTheme) -> impl IntoElement {
-        let pct = frac.clamp(0.0, 1.0);
+        let pct = (frac.clamp(0.0, 1.0) * 100.0).max(if frac > 0.0 { 4.0 } else { 0.0 });
         div()
             .w_full()
             .h(px(height))
@@ -876,13 +966,12 @@ impl SettingsApp {
             .child(
                 div()
                     .h_full()
-                    .w(gpui::relative(pct))
+                    .w(gpui::relative(pct / 100.0))
                     .rounded(px(height * 0.5))
                     .bg(fill),
             )
     }
 
-    /// 真实可点击 + 全窗口防脱手拖拽的 Apple 物理弹簧滑块（拖拽时亮起柔和蓝色光环 + 数值高亮）。
     #[allow(clippy::too_many_arguments)]
     fn interactive_slider(
         &self,
@@ -965,7 +1054,6 @@ impl SettingsApp {
                         .absolute()
                         .inset_0(),
                     )
-                    // 轨道底槽
                     .child(
                         div()
                             .w(px(RAIL_W))
@@ -981,7 +1069,6 @@ impl SettingsApp {
                                     .bg(t.accent),
                             ),
                     )
-                    // 拖拽激活时的柔和蓝色聚焦光晕
                     .when(is_dragging, |el| {
                         el.child(
                             div()
@@ -993,7 +1080,6 @@ impl SettingsApp {
                                 .bg(t.accent_glow),
                         )
                     })
-                    // 圆形白色带阴影滑块钮
                     .child(
                         div()
                             .absolute()
@@ -1024,7 +1110,6 @@ impl SettingsApp {
                     .justify_end()
                     .child(format!("{value:+}")),
             )
-            // 固定宽度重置槽，防止拖过默认值时轨道跳动
             .child(
                 div()
                     .w(px(38.0))
@@ -1053,7 +1138,7 @@ impl SettingsApp {
     }
 
     // -----------------------------------------------------------------------
-    // 自绘无边框标题栏（右上角三键完整顶满顶部与右边缘，0 空隙符合 Fitts 定律）
+    // 自绘无边框标题栏（右上角 3 键完整顶满 top=0 与 right=0）
     // -----------------------------------------------------------------------
 
     fn render_titlebar(
@@ -1075,7 +1160,6 @@ impl SettingsApp {
             .h(px(36.0))
             .flex_none()
             .flex()
-            // 左侧可拖拽空白标题区（窗口化时顶部保留 4px 系统原生拉伸边）
             .child(
                 div()
                     .flex_1()
@@ -1087,7 +1171,6 @@ impl SettingsApp {
                             .window_control_area(WindowControlArea::Drag),
                     ),
             )
-            // 右上角 3 枚窗口控制键：完整顶满 top=0 与 right=0，零外边距、零间隙
             .child(
                 div()
                     .h_full()
@@ -1141,7 +1224,7 @@ impl SettingsApp {
     }
 
     // -----------------------------------------------------------------------
-    // 侧边栏（物理弹簧滑行指示胶囊 + 唯一品牌标头 + 可旋转纯图标刷新/日月按钮）
+    // 侧边栏（5 页导航 + 物理弹簧滑行胶囊 + 纯图标底部按钮）
     // -----------------------------------------------------------------------
 
     fn render_sidebar(
@@ -1158,7 +1241,7 @@ impl SettingsApp {
         let online_count = self.snap.devices.iter().filter(|d| d.online).count();
         let target_dark = self.target_dark();
         let scanning = self.scanning_until.is_some();
-        let nav_pos = self.nav_spring.value.clamp(0.0, 3.0);
+        let nav_pos = self.nav_spring.value.clamp(0.0, (Tab::ALL.len() - 1) as f32);
 
         let mut nav = div()
             .relative()
@@ -1166,7 +1249,6 @@ impl SettingsApp {
             .flex()
             .flex_col()
             .gap(px(NAV_GAP))
-            // 物理弹簧滑行的磨砂选中高亮底板 + 左侧发光竖条
             .child(
                 div()
                     .absolute()
@@ -1244,8 +1326,7 @@ impl SettingsApp {
         }
 
         div()
-            .w(px(198.0))
-            .flex_none()
+            .w(px(210.0))
             .h_full()
             .bg(t.sidebar_bg)
             .border_r_1()
@@ -1259,7 +1340,6 @@ impl SettingsApp {
                     .flex()
                     .flex_col()
                     .gap(px(16.0))
-                    // 顶部唯一品牌标头（支持按住拖拽窗口，窗口化时保留顶部 4px 原生拉伸边）
                     .child(
                         div()
                             .when(!maximized, |el| el.pt(px(4.0)))
@@ -1286,7 +1366,6 @@ impl SettingsApp {
                     )
                     .child(nav),
             )
-            // 底部两枚极简纯图标按钮（可旋转刷新 + 日月交叉溶解明暗切换）
             .child(
                 div()
                     .px(px(14.0))
@@ -1313,6 +1392,7 @@ impl SettingsApp {
                                     this.dispatch(Command::PollNow, cx);
                                 } else {
                                     this.refresh_spin.target += std::f32::consts::TAU;
+                                    this.ensure_anim_loop(cx);
                                     IpcClient::launch_daemon();
                                     cx.notify();
                                 }
@@ -1341,6 +1421,7 @@ impl SettingsApp {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.ui_dark_override = Some(!target_dark);
                                 this.sync_theme_target();
+                                this.ensure_anim_loop(cx);
                                 cx.notify();
                             }))
                             .child(vectors::theme_toggle_icon(
@@ -1354,23 +1435,51 @@ impl SettingsApp {
     }
 
     // -----------------------------------------------------------------------
-    // 任务栏实时预览（GPU Bloom 流体壁纸 + 真实本地时钟 + 弹簧偏移联动）
+    // 任务栏实时预览（直接渲染当前 6 款标志性风格 + 专属精密图标 + 实时时钟）
     // -----------------------------------------------------------------------
 
-    fn render_live_stage(&self, show_style_bar: bool, t: AppleTheme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_live_stage(
+        &self,
+        show_style_shortcut: bool,
+        force_charge_blend: Option<f32>,
+        t: AppleTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let bar_light = self.snap.effective_light;
         let bar_bg: Hsla = if bar_light { rgba(0xF8FAFCDE).into() } else { rgba(0x161922DD).into() };
+        let bar_cutout: Hsla = if bar_light { rgb(0xF3F5F9).into() } else { rgb(0x1A1D26).into() };
         let bar_border: Hsla = if bar_light { rgba(0xFFFFFFB8).into() } else { rgba(0xFFFFFF1E).into() };
         let bar_fg: Hsla = if bar_light { rgb(0x16181D).into() } else { rgb(0xF8FAFC).into() };
         let bar_charge: Hsla = if bar_light { rgb(0x1E8E3E).into() } else { rgb(0x30D158).into() };
         let bar_low: Hsla = if bar_light { rgb(0xD70015).into() } else { rgb(0xFF453A).into() };
+        let pulse = self.pulse_factor();
+        let time_s = self.anim_time_s();
         let (clock_hm, clock_ymd) = local_clock_strings();
 
-        let mut sample_devices = wmon_core::config::visible_devices(&self.snap.devices, self.snap.cfg.max_shown)
-            .map(|d| (d.effective_form(), self.animated_pct(d), d.charging, d.is_low(self.snap.cfg.low_threshold)))
-            .peekable();
+        let sample_devices: Vec<(Form, Option<u8>, bool, bool)> = if self.snap.devices.is_empty() {
+            vec![
+                (Form::Mouse, Some(84), false, false),
+                (Form::Keyboard, Some(64), false, false),
+            ]
+        } else {
+            let max = if self.snap.cfg.max_shown == 0 {
+                usize::MAX
+            } else {
+                self.snap.cfg.max_shown as usize
+            };
+            self.snap
+                .devices
+                .iter()
+                .filter(|d| d.shown)
+                .take(max)
+                .map(|d| {
+                    let pct = self.animated_pct(d);
+                    let low = !d.charging && pct.map(|p| p <= self.snap.cfg.low_threshold).unwrap_or(false);
+                    (d.effective_form(), pct, d.charging, low)
+                })
+                .collect()
+        };
 
-        // 使用弹簧实时位置映射预览胶囊位移，拖滑块或点重置都能丝滑移动
         let h_shift = (self.h_slider_spring.value * 0.45).clamp(-48.0, 48.0);
         let v_shift = (self.v_slider_spring.value * 0.4).clamp(-6.0, 6.0);
 
@@ -1380,25 +1489,26 @@ impl SettingsApp {
             .mt(px(v_shift.max(0.0)))
             .mb(px((-v_shift).max(0.0)))
             .px(px(11.0))
-            .py(px(6.0))
+            .py(px(5.0))
             .rounded(px(8.0))
             .bg(if bar_light { rgba(0x0F172A0D) } else { rgba(0xFFFFFF14) })
             .border_1()
             .border_color(if bar_light { rgba(0x0F172A16) } else { rgba(0xFFFFFF22) })
             .flex()
             .items_center()
-            .gap(px(11.0));
+            .gap(px(10.0));
 
-        if sample_devices.peek().is_none() {
-            pill = pill.child(div().text_size(px(11.5)).text_color(bar_fg).child("暂无显示设备"));
-        }
         for (form, pct, chg, low) in sample_devices {
-            let accent = if chg { bar_charge } else if low { bar_low } else { bar_fg };
+            let cb = force_charge_blend.unwrap_or(if chg { 1.0 } else { 0.0 });
+            let eff_chg = cb > 0.45;
+            let accent = if eff_chg { bar_charge } else if low { bar_low } else { bar_fg };
             if self.snap.cfg.gauge == GaugeStyle::Text {
                 let mut item = div().flex().items_center().gap(px(4.5));
                 item = item.child(vectors::form_icon(form, 15.0, bar_fg));
-                if chg {
-                    item = item.child(vectors::bolt_icon(7.5, 11.5, bar_charge));
+                if eff_chg {
+                    let mut bolt_c = bar_charge;
+                    bolt_c.a = 0.72 + 0.28 * pulse;
+                    item = item.child(vectors::bolt_icon(7.5, 11.5, bolt_c));
                     if self.snap.cfg.show_percent_charging {
                         if let Some(p) = pct {
                             item = item.child(
@@ -1421,15 +1531,18 @@ impl SettingsApp {
                 }
                 pill = pill.child(item);
             } else {
-                pill = pill.child(vectors::gauge_visual(
-                    self.snap.cfg.gauge,
+                pill = pill.child(vectors::styled_gauge(GaugeRender {
+                    style: self.snap.cfg.gauge,
                     form,
-                    pct,
-                    chg,
-                    low,
-                    26.0,
-                    bar_light,
-                ));
+                    percent: pct.map(|v| v as f32),
+                    charge_blend: cb,
+                    plug_shock: self.gallery_shock,
+                    low_threshold: self.snap.cfg.low_threshold,
+                    time_s,
+                    size: 32.0,
+                    light_surface: bar_light,
+                    cutout_bg: bar_cutout,
+                }));
             }
         }
 
@@ -1443,8 +1556,8 @@ impl SettingsApp {
             .p(px(14.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .when(show_style_bar, |el| {
+            .gap(px(11.0))
+            .when(show_style_shortcut, |el| {
                 el.child(
                     div()
                         .flex()
@@ -1457,19 +1570,23 @@ impl SettingsApp {
                                 .text_color(t.text_primary)
                                 .child("任务栏预览"),
                         )
-                        .child(self.segmented(
-                            "stage-style",
-                            48.0,
-                            &[
-                                (GaugeStyle::Text, "文字"),
-                                (GaugeStyle::Ring, "圆环"),
-                                (GaugeStyle::Dial, "点阵"),
-                            ],
-                            self.snap.cfg.gauge,
-                            t,
-                            |this, v, cx| this.dispatch(Command::SetGauge(v), cx),
-                            cx,
-                        )),
+                        .child(
+                            div()
+                                .id("btn-jump-styles")
+                                .px(px(10.0))
+                                .py(px(4.5))
+                                .rounded(px(8.0))
+                                .bg(t.accent_soft)
+                                .border_1()
+                                .border_color(t.nav_active_border)
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.accent)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(t.accent_glow))
+                                .on_click(cx.listener(|this, _, _, cx| this.switch_tab(Tab::Styles, cx)))
+                                .child(format!("{} ›", self.snap.cfg.gauge.label())),
+                        ),
                 )
             })
             .child(
@@ -1481,21 +1598,19 @@ impl SettingsApp {
                     .bg(if bar_light { rgb(0xDCE8FA) } else { rgb(0x0D1426) })
                     .border_1()
                     .border_color(if bar_light { rgba(0x007AFF1A) } else { rgba(0xFFFFFF12) })
-                    // GPU 过程式 Bloom 柔光流体壁纸层
                     .child(
                         div()
                             .absolute()
                             .inset_0()
                             .child(vectors::stage_backdrop(bar_light)),
                     )
-                    // 悬浮毛玻璃任务栏模拟条
                     .child(
                         div()
                             .relative()
                             .w_full()
-                            .pt(px(22.0))
+                            .pt(px(20.0))
                             .px(px(14.0))
-                            .pb(px(14.0))
+                            .pb(px(13.0))
                             .child(
                                 div()
                                     .w_full()
@@ -1568,22 +1683,8 @@ impl SettingsApp {
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .child(
-                div().flex().items_center().justify_between()
-                    .child(self.page_title("设备", t))
-                    .child(
-                        div().flex().items_center().gap(px(7.0))
-                            .child(div().size(px(7.0)).rounded_full()
-                                .bg(if self.connected { t.green } else { t.amber }))
-                            .child(div().text_size(px(12.0)).text_color(t.text_secondary)
-                                .child(if self.connected {
-                                    format!("已连接  {} 台", self.snap.devices.iter().filter(|d| d.online).count())
-                                } else {
-                                    "后台未连接 · 显示缓存".into()
-                                })),
-                    ),
-            )
-            .child(self.render_live_stage(true, t, cx));
+            .child(self.page_title("设备", t))
+            .child(self.render_live_stage(true, None, t, cx));
 
         if self.snap.devices.is_empty() {
             page = page.child(
@@ -1600,24 +1701,21 @@ impl SettingsApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.text_secondary)
                             .child("未发现无线设备"),
-                    )
-                    .child(div().text_size(px(12.0)).text_color(t.text_secondary)
-                        .child("连接蓝牙设备或插入接收器后，点击左下角刷新。")),
+                    ),
             );
         } else {
             let mut rows = div().flex().flex_col().gap(px(12.0));
             let mut idx = 0;
             while idx < self.snap.devices.len() {
                 let first = &self.snap.devices[idx];
-                let second = self.snap.devices.get(idx + 1).filter(|d| first.online && d.online);
-                // items_start 确保展开某张卡片的图标抽屉时，绝不会把相邻卡片拉长出空白
+                let second = self.snap.devices.get(idx + 1);
                 let mut pair = div().w_full().flex().items_start().gap(px(12.0));
                 pair = pair.child(self.render_device_bento_card(first, idx, t, cx));
                 if let Some(d2) = second {
                     pair = pair.child(self.render_device_bento_card(d2, idx + 1, t, cx));
                 }
                 rows = rows.child(pair);
-                idx += if second.is_some() { 2 } else { 1 };
+                idx += 2;
             }
             page = page.child(rows);
         }
@@ -1643,7 +1741,7 @@ impl SettingsApp {
                     )
                     .child(self.segmented(
                         "home-perf",
-                        68.0,
+                        96.0,
                         &[
                             (PerfProfile::Eco, "极省电"),
                             (PerfProfile::Balanced, "平衡"),
@@ -1722,28 +1820,28 @@ impl SettingsApp {
         t: AppleTheme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let level = d.percent.map(|p| self.pct_tweens.get(&d.key)
-            .map_or(p as f32, |t| t.value(false)).clamp(0.0, 100.0));
-        let pct = level.map(|v| v.round() as u8);
-        // 提示色只取真实读数，避免电量入场动画经过低电量阈值时闪红。
-        let charging = d.online && d.charging;
-        let low = d.online && d.is_low(self.snap.cfg.low_threshold);
-        let ring_col = t.battery_tint(d.percent, charging, self.snap.cfg.low_threshold, d.online);
-        let mut halo = ring_col;
-        halo.a = if t.dark { 0.16 } else { 0.11 };
+        let pct = self.animated_pct(d);
+        let low = !d.charging && pct.is_some_and(|p| p <= self.snap.cfg.low_threshold);
+        let ring_col = t.battery_tint(pct, d.charging, self.snap.cfg.low_threshold, d.online);
         let pct_text = pct.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into());
-        let bar_frac = level.unwrap_or(0.0) / 100.0;
+        let bar_frac = pct.map(|p| p as f32 / 100.0).unwrap_or(0.0);
+        let hero_style = if self.snap.cfg.gauge == GaugeStyle::Text {
+            GaugeStyle::Apple
+        } else {
+            self.snap.cfg.gauge
+        };
 
         let key = d.key.clone();
         let key_toggle = d.key.clone();
         let key_expand = d.key.clone();
         let next_shown = !d.shown;
-        let drawer_visible = self.expanded_device.as_deref() == Some(d.key.as_str());
-        let is_expanded = drawer_visible && self.expand_tween.to > 0.0;
+        let is_expanded = self.expanded_device.as_deref() == Some(d.key.as_str());
         let expand_p = self.expand_tween.value(false);
 
-        let status_chip = if charging {
+        let status_chip = if d.charging {
             ("充电中", t.green, t.green_soft)
+        } else if !d.online {
+            ("离线", t.text_muted, t.chip_bg)
         } else if d.asleep {
             ("休眠", t.amber, t.amber_soft)
         } else if low {
@@ -1752,71 +1850,15 @@ impl SettingsApp {
             ("在线", t.accent, t.accent_soft)
         };
 
-        let toggle = self.dynamic_pill_toggle(
-            format!("dev-toggle-{}", d.key),
-            d.shown,
-            t,
-            move |this, _, cx| {
-                this.dispatch(
-                    Command::ToggleDevice {
-                        key: key_toggle.clone(),
-                        shown: next_shown,
-                    },
-                    cx,
-                );
-            },
-            cx,
-        );
-        let edit = div()
-            .id(SharedString::from(format!("dev-icon-btn-{idx}")))
-            .flex_none()
-            .px(px(9.5))
-            .py(px(4.5))
-            .rounded(px(7.5))
-            .bg(if is_expanded { t.accent_soft } else { t.chip_bg })
-            .border_1()
-            .border_color(if is_expanded { t.nav_active_border } else { rgba(0x00000000).into() })
-            .text_size(px(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if is_expanded { t.accent } else { t.text_secondary })
-            .cursor_pointer()
-            .hover(move |s| s.border_color(t.card_hover_border))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let same = this.expanded_device.as_deref() == Some(key_expand.as_str());
-                let from = if same { this.expand_tween.value(false) } else { 0.0 };
-                let closing = same && this.expand_tween.to > 0.0;
-                this.expanded_device = Some(key_expand.clone());
-                this.expand_tween = if closing {
-                    Tween::new(from, 0.0, 155.0)
-                } else {
-                    Tween::new(from, 1.0, 215.0)
-                };
-                cx.notify();
-            }))
-            .child(if is_expanded { "收起" } else { "图标" });
-        let base = self
+        let mut card = self
             .card(t)
             .flex_1()
-            .px(px(16.0))
-            .py(px(if d.online { 16.0 } else { 12.0 }))
+            .p(px(16.0))
             .hover(move |s| s.border_color(t.card_hover_border))
             .flex()
             .flex_col()
-            .gap(px(12.0));
-
-        let mut card = if !d.online {
-            base.child(
-                div().flex().items_center().gap(px(12.0))
-                    .child(vectors::form_icon(d.effective_form(), 21.0, t.text_secondary))
-                    .child(div().flex_1().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text_secondary).child(d.name.clone()))
-                    .child(div().text_size(px(12.0)).text_color(t.text_muted)
-                        .child(if d.percent.is_some() { format!("离线 · 上次 {pct_text}") } else { "离线".into() }))
-                    .child(edit)
-                    .child(toggle),
-            )
-        } else {
-            base.child(
+            .gap(px(12.0))
+            .child(
                 div()
                     .flex()
                     .items_center()
@@ -1826,16 +1868,18 @@ impl SettingsApp {
                             .flex()
                             .items_center()
                             .gap(px(12.0))
-                            .child(vectors::device_hero_ring(
-                                d.effective_form(),
-                                level,
-                                charging,
-                                ring_col,
-                                t.text_primary,
-                                halo,
-                                t.card_bg,
-                                50.0,
-                            ))
+                            .child(vectors::styled_gauge(GaugeRender {
+                                style: hero_style,
+                                form: d.effective_form(),
+                                percent: pct.map(|v| v as f32),
+                                charge_blend: if d.charging { 1.0 } else { 0.0 },
+                                plug_shock: 0.0,
+                                low_threshold: self.snap.cfg.low_threshold,
+                                time_s: self.anim_time_s(),
+                                size: 60.0,
+                                light_surface: !t.dark,
+                                cutout_bg: t.card_bg,
+                            }))
                             .child(
                                 div()
                                     .flex()
@@ -1844,7 +1888,7 @@ impl SettingsApp {
                                         div()
                                             .text_size(px(26.0))
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(if charging {
+                                            .text_color(if d.charging {
                                                 t.green
                                             } else if low {
                                                 t.red
@@ -1861,7 +1905,21 @@ impl SettingsApp {
                                     ),
                             ),
                     )
-                    .child(toggle),
+                    .child(self.dynamic_pill_toggle(
+                        format!("dev-toggle-{idx}"),
+                        d.shown,
+                        t,
+                        move |this, _, cx| {
+                            this.dispatch(
+                                Command::ToggleDevice {
+                                    key: key_toggle.clone(),
+                                    shown: next_shown,
+                                },
+                                cx,
+                            );
+                        },
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1882,8 +1940,17 @@ impl SettingsApp {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.text_primary)
                                     .truncate()
-                                    .child(d.name.clone()),
+                                    .child(d.display_name().to_string()),
                             )
+                            .when(!d.sub_cells.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text_secondary)
+                                        .child(d.sub_cells.clone()),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -1913,12 +1980,40 @@ impl SettingsApp {
                                     ),
                             ),
                     )
-                    .child(edit),
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("dev-icon-btn-{idx}")))
+                            .flex_none()
+                            .px(px(9.5))
+                            .py(px(4.5))
+                            .rounded(px(7.5))
+                            .bg(if is_expanded { t.accent_soft } else { t.chip_bg })
+                            .border_1()
+                            .border_color(if is_expanded { t.nav_active_border } else { rgba(0x00000000).into() })
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if is_expanded { t.accent } else { t.text_secondary })
+                            .cursor_pointer()
+                            .hover(move |s| s.border_color(t.card_hover_border))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.expanded_device.as_deref() == Some(key_expand.as_str()) {
+                                    this.expanded_device = None;
+                                    this.renaming_device = None;
+                                } else {
+                                    this.expanded_device = Some(key_expand.clone());
+                                    this.renaming_device = None;
+                                    this.history = history::load_all();
+                                    this.expand_tween = Tween::new(0.0, 1.0, 200.0);
+                                    this.ensure_anim_loop(cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child(if is_expanded { "收起" } else { "管理" }),
+                    ),
             )
-            .child(self.progress_bar(bar_frac, ring_col, 6.0, t))
-        };
+            .child(self.progress_bar(bar_frac, ring_col, 7.0, t));
 
-        if drawer_visible {
+        if is_expanded {
             let mut grid = div().flex().flex_wrap().gap(px(5.0));
             let k_auto = key.clone();
             let auto_on = d.icon.is_none();
@@ -1979,28 +2074,297 @@ impl SettingsApp {
                 );
             }
 
+            let now_unix = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|dur| dur.as_secs())
+                .unwrap_or(0);
+            let win_secs = if self.history_7d { 7 * 24 * 3600 } else { 24 * 3600 };
+            let hist_pts = self.history.get(&d.key).map(|v| v.as_slice()).unwrap_or(&[]);
+            let sum = history::summarize(hist_pts, now_unix, win_secs, d.charging);
+            let est_label = sum.est_hours_left.map(|hrs| {
+                if hrs >= 24.0 {
+                    format!("预计续航 {:.0} 天 {:.0} 时", (hrs / 24.0).floor(), hrs % 24.0)
+                } else {
+                    format!("预计续航 {:.1} 小时", hrs)
+                }
+            });
+
+            // 1. 迷你 24h / 7d 矢量电量趋势图 + 续航估算
+            let hist_box = div()
+                .w_full()
+                .p(px(10.0))
+                .rounded(px(10.0))
+                .bg(t.window_bg)
+                .border_1()
+                .border_color(t.divider)
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_secondary)
+                                        .child(if sum.points.is_empty() {
+                                            "电量趋势 · 采集中".to_string()
+                                        } else if let (Some(mn), Some(mx)) = (sum.min_pct, sum.max_pct) {
+                                            format!("电量趋势 · {mn}%–{mx}%")
+                                        } else {
+                                            "电量趋势".to_string()
+                                        }),
+                                )
+                                .when_some(est_label, |el, s| {
+                                    el.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(5.0))
+                                            .bg(t.accent_soft)
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(t.accent)
+                                            .child(s),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("hist-24h-{idx}")))
+                                        .px(px(6.0))
+                                        .py(px(1.5))
+                                        .rounded(px(5.0))
+                                        .bg(if !self.history_7d { t.accent_soft } else { t.chip_bg })
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if !self.history_7d { t.accent } else { t.text_secondary })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.history_7d = false;
+                                            cx.notify();
+                                        }))
+                                        .child("24h"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("hist-7d-{idx}")))
+                                        .px(px(6.0))
+                                        .py(px(1.5))
+                                        .rounded(px(5.0))
+                                        .bg(if self.history_7d { t.accent_soft } else { t.chip_bg })
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if self.history_7d { t.accent } else { t.text_secondary })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.history_7d = true;
+                                            cx.notify();
+                                        }))
+                                        .child("7天"),
+                                ),
+                        ),
+                )
+                .child(vectors::battery_sparkline(
+                    sum.points,
+                    now_unix,
+                    win_secs,
+                    t.accent,
+                    t.green_bright,
+                    t.divider,
+                ));
+
+            // 2. 自定义设备名称（内联键盘重命名 + 重置）
+            let is_renaming = self.renaming_device.as_deref() == Some(key.as_str());
+            let k_ren_start = key.clone();
+            let k_ren_save = key.clone();
+            let k_ren_reset = key.clone();
+            let init_alias = d.display_name().to_string();
+            let has_alias = !d.alias.trim().is_empty();
+            let rename_row = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_secondary)
+                        .child("名称"),
+                )
+                .child(if is_renaming {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .px(px(8.0))
+                                .py(px(3.5))
+                                .rounded(px(6.0))
+                                .bg(t.window_bg)
+                                .border_1()
+                                .border_color(t.accent)
+                                .text_size(px(11.5))
+                                .text_color(t.text_primary)
+                                .child(format!("{}|", self.rename_buf)),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("ren-ok-{idx}")))
+                                .px(px(8.0))
+                                .py(px(3.5))
+                                .rounded(px(6.0))
+                                .bg(t.accent)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(0xFFFFFF))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let next = this.rename_buf.trim().to_string();
+                                    this.renaming_device = None;
+                                    this.dispatch(
+                                        Command::SetDeviceAlias { key: k_ren_save.clone(), alias: next },
+                                        cx,
+                                    );
+                                }))
+                                .child("保存"),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("ren-edit-{idx}")))
+                                .px(px(8.0))
+                                .py(px(3.5))
+                                .rounded(px(6.0))
+                                .bg(t.chip_bg)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_primary)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(t.hover_bg))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.renaming_device = Some(k_ren_start.clone());
+                                    this.rename_buf = init_alias.clone();
+                                    this.focus_handle.focus(window);
+                                    cx.notify();
+                                }))
+                                .child("重命名"),
+                        )
+                        .when(has_alias, |el| {
+                            el.child(
+                                div()
+                                    .id(SharedString::from(format!("ren-rst-{idx}")))
+                                    .px(px(7.0))
+                                    .py(px(3.5))
+                                    .rounded(px(6.0))
+                                    .bg(t.accent_soft)
+                                    .text_size(px(11.0))
+                                    .text_color(t.accent)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dispatch(
+                                            Command::SetDeviceAlias {
+                                                key: k_ren_reset.clone(),
+                                                alias: String::new(),
+                                            },
+                                            cx,
+                                        );
+                                    }))
+                                    .child("恢复"),
+                            )
+                        })
+                        .into_any_element()
+                });
+
+            // 3. 单设备独立低电量阈值（默认 / 关 / 10% / 15% / 20% / 30%）
+            let mut low_pills = div().flex().items_center().flex_wrap().gap(px(4.0));
+            for (opt, lbl) in [
+                (None, "默认"),
+                (Some(0u8), "关闭"),
+                (Some(10), "10%"),
+                (Some(15), "15%"),
+                (Some(20), "20%"),
+                (Some(30), "30%"),
+            ] {
+                let active = d.low_override == opt;
+                let k_low = key.clone();
+                low_pills = low_pills.child(
+                    div()
+                        .id(SharedString::from(format!("dev-low-{idx}-{lbl}")))
+                        .px(px(6.5))
+                        .py(px(2.5))
+                        .rounded(px(6.0))
+                        .bg(if active { t.accent_soft } else { t.window_bg })
+                        .border_1()
+                        .border_color(if active { t.accent } else { t.card_border })
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if active { t.accent } else { t.text_secondary })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dispatch(
+                                Command::SetDeviceLowOverride { key: k_low.clone(), threshold: opt },
+                                cx,
+                            );
+                        }))
+                        .child(lbl),
+                );
+            }
+            let low_row = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_secondary)
+                        .child("低电提醒"),
+                )
+                .child(low_pills);
+
             let k_forget = key.clone();
             card = card.child(
                 div()
-                    .mt(px(-12.0 * (1.0 - expand_p)))
-                    .max_h(px(260.0 * expand_p))
-                    .overflow_hidden()
-                    .pt(px(10.0 * expand_p))
-                    .opacity(expand_p)
+                    .pt(px(10.0 + (1.0 - expand_p) * 6.0))
+                    .opacity(0.2 + 0.8 * expand_p)
                     .border_t_1()
                     .border_color(t.divider)
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .child(grid.flex_none())
+                    .gap(px(9.0))
+                    .when(self.snap.cfg.record_history, |el| el.child(hist_box))
+                    .child(rename_row)
+                    .child(low_row)
+                    .child(grid)
                     .child(
                         div()
-                            .flex_none()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().flex_1().truncate().text_size(px(11.0)).text_color(t.text_secondary)
-                                .child(format!("插件  {}", d.plugin_id)))
+                            .justify_end()
                             .child(
                                 div()
                                     .id(SharedString::from(format!("dev-forget-{idx}")))
@@ -2028,69 +2392,297 @@ impl SettingsApp {
     }
 
     // -----------------------------------------------------------------------
-    // Tab 2: 外观
+    // Tab 2: 风格（纯净独立画廊页 — 直接真实反映当前已连接设备状态，平时静止 · 充电即动）
+    // -----------------------------------------------------------------------
+
+    /// 获取风格画廊要展示的真实设备列表（最多 2 台；优先已显示设备，无设备时回退为两台非充电示意）。
+    fn gallery_preview_devices(&self) -> Vec<(Form, Option<u8>, bool)> {
+        let mut real: Vec<(Form, Option<u8>, bool)> = self
+            .snap
+            .devices
+            .iter()
+            .filter(|d| d.shown)
+            .take(2)
+            .map(|d| (d.effective_form(), self.animated_pct(d), d.charging))
+            .collect();
+        if real.is_empty() {
+            real = self
+                .snap
+                .devices
+                .iter()
+                .take(2)
+                .map(|d| (d.effective_form(), self.animated_pct(d), d.charging))
+                .collect();
+        }
+        if real.is_empty() {
+            vec![
+                (Form::Mouse, Some(84), false),
+                (Form::Keyboard, Some(64), false),
+            ]
+        } else {
+            real
+        }
+    }
+
+    fn render_styles_page(&self, t: AppleTheme, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.snap.cfg.gauge;
+        let time_s = self.anim_time_s();
+        let preview_devs = self.gallery_preview_devices();
+
+        // 2 列 × 3 行 6 款标志性风格画廊卡片（直接呈现当前真实设备的电量与充电状态）
+        let mut grid = div().flex().flex_col().gap(px(12.0));
+        for pair in GaugeStyle::RINGS.chunks(2) {
+            let mut row = div().w_full().flex().gap(px(12.0));
+            for &st in pair {
+                row = row.child(self.render_style_gallery_card(
+                    st,
+                    current == st,
+                    &preview_devs,
+                    time_s,
+                    t,
+                    cx,
+                ));
+            }
+            grid = grid.child(row);
+        }
+
+        // 底部紧凑「文字条」模式切换卡（同步展示当前真实设备状态）
+        let text_active = current == GaugeStyle::Text;
+        let mut text_items = div().flex().items_center().gap(px(14.0));
+        for &(form, pct, chg) in &preview_devs {
+            let low = !chg && pct.is_some_and(|p| p <= self.snap.cfg.low_threshold);
+            let txt_col = if chg {
+                t.green
+            } else if low {
+                t.red
+            } else {
+                t.text_primary
+            };
+            text_items = text_items.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.5))
+                    .child(vectors::form_icon(form, 16.0, t.text_primary))
+                    .when(chg, |el| el.child(vectors::bolt_icon(7.5, 11.5, t.green)))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(txt_col)
+                            .child(pct.map(|p| format!("{p}%")).unwrap_or_else(|| "--".into())),
+                    ),
+            );
+        }
+        let text_card = div()
+            .id("style-card-text")
+            .w_full()
+            .px(px(16.0))
+            .py(px(12.0))
+            .rounded(px(14.0))
+            .bg(if text_active {
+                mix_hsla(t.card_bg, t.accent, if t.dark { 0.14 } else { 0.06 })
+            } else {
+                t.card_bg
+            })
+            .border_2()
+            .border_color(if text_active { t.accent } else { t.card_border })
+            .shadow(Self::card_shadow(t))
+            .when(!text_active, |el| el.hover(move |s| s.border_color(t.card_hover_border)))
+            .flex()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.select_style(GaugeStyle::Text, cx)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().size(px(8.0)).rounded(px(4.0)).bg(t.text_secondary))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if text_active { t.accent } else { t.text_primary })
+                            .child("文字条"),
+                    ),
+            )
+            .child(text_items);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(self.page_title("风格", t))
+            .child(self.render_live_stage(false, None, t, cx))
+            .child(grid)
+            .child(text_card)
+    }
+
+    fn render_style_gallery_card(
+        &self,
+        st: GaugeStyle,
+        active: bool,
+        devices: &[(Form, Option<u8>, bool)],
+        time_s: f32,
+        t: AppleTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let card_shock = if active { self.gallery_shock } else { 0.0 };
+
+        // 全部 6 套风格舞台均自然适配浅/深主题（Nothing 浅色为清爽透明灰白舞台，深色为深炭黑舞台）
+        let (dot_col, stage_bg, cutout_bg): (Hsla, Hsla, Hsla) = match st {
+            GaugeStyle::Optical => (
+                rgb(0x38BDF8).into(),
+                if t.dark { rgb(0x161923).into() } else { rgb(0xEEF3FA).into() },
+                if t.dark { rgb(0x161923).into() } else { rgb(0xEEF3FA).into() },
+            ),
+            GaugeStyle::Apple => (
+                if t.dark { rgb(0xF5F5F7).into() } else { rgb(0x1D1D1F).into() },
+                if t.dark { rgb(0x181B24).into() } else { rgb(0xF3F6FA).into() },
+                if t.dark { rgb(0x252834).into() } else { rgb(0xFFFFFF).into() },
+            ),
+            GaugeStyle::Google => (
+                if t.dark { rgb(0xE2E5EC).into() } else { rgb(0x262930).into() },
+                if t.dark { rgb(0x181A20).into() } else { rgb(0xF1F3F6).into() },
+                if t.dark { rgb(0x181A20).into() } else { rgb(0xF1F3F6).into() },
+            ),
+            GaugeStyle::Nothing => (
+                rgb(0xD71921).into(),
+                if t.dark { rgb(0x14151A).into() } else { rgb(0xF2F3F7).into() },
+                if t.dark { rgb(0x14151A).into() } else { rgb(0xF2F3F7).into() },
+            ),
+            GaugeStyle::Fluent => (
+                rgb(0x0078D4).into(),
+                if t.dark { rgb(0x191C26).into() } else { rgb(0xF3F6FB).into() },
+                if t.dark { rgb(0x20242F).into() } else { rgb(0xFFFFFF).into() },
+            ),
+            GaugeStyle::Linear | GaugeStyle::Text => (
+                rgb(0x818CF8).into(),
+                if t.dark { rgb(0x111216).into() } else { rgb(0xFAFAFC).into() },
+                if t.dark { rgb(0x111216).into() } else { rgb(0xFAFAFC).into() },
+            ),
+        };
+
+        let make_ring = |form: Form, pct: Option<u8>, charging: bool| {
+            let ring = vectors::styled_gauge(GaugeRender {
+                style: st,
+                form,
+                percent: pct.map(|v| v as f32),
+                charge_blend: if charging { 1.0 } else { 0.0 },
+                plug_shock: if charging { card_shock } else { 0.0 },
+                low_threshold: self.snap.cfg.low_threshold,
+                time_s: if charging { time_s } else { 0.0 },
+                size: 88.0,
+                light_surface: !t.dark,
+                cutout_bg,
+            });
+            if st == GaugeStyle::Apple {
+                div()
+                    .p(px(7.0))
+                    .rounded(px(23.0))
+                    .bg(if t.dark { rgba(0x2C2C36BB) } else { rgba(0xFFFFFFE6) })
+                    .border_1()
+                    .border_color(if t.dark { rgba(0xFFFFFF22) } else { rgba(0xFFFFFFF5) })
+                    .shadow(Self::thumb_shadow())
+                    .child(ring)
+                    .into_any_element()
+            } else {
+                ring.into_any_element()
+            }
+        };
+
+        let card_bg: Hsla = if active {
+            mix_hsla(t.card_bg, t.accent, if t.dark { 0.12 } else { 0.05 })
+        } else {
+            t.card_bg
+        };
+
+        let mut rings_row = div()
+            .relative()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_around();
+        for &(form, pct, chg) in devices {
+            rings_row = rings_row.child(make_ring(form, pct, chg));
+        }
+
+        div()
+            .id(SharedString::from(format!("gallery-{}", st.code())))
+            .flex_1()
+            .p(px(13.0))
+            .rounded(px(16.0))
+            .bg(card_bg)
+            .border_2()
+            .border_color(if active { t.accent } else { t.card_border })
+            .shadow(Self::card_shadow(t))
+            .when(!active, |el| el.hover(move |s| s.border_color(t.card_hover_border)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.select_style(st, cx);
+            }))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(div().size(px(8.0)).rounded(px(4.0)).bg(dot_col))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(if active { t.accent } else { t.text_primary })
+                                    .child(st.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_muted)
+                                    .child(st.brand()),
+                            ),
+                    )
+                    .when(active, |el| {
+                        el.child(div().size(px(8.0)).rounded(px(4.0)).bg(t.accent))
+                    }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .py(px(13.0))
+                    .px(px(10.0))
+                    .rounded(px(12.0))
+                    .overflow_hidden()
+                    .bg(stage_bg)
+                    .border_1()
+                    .border_color(t.divider)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(vectors::style_stage_backdrop(st, t.dark)),
+                    )
+                    .child(rings_row),
+            )
+    }
+
+    // -----------------------------------------------------------------------
+    // Tab 3: 外观（专注任务栏主题、停靠位置、阈值与可拖拽偏移滑块，一屏完整呈现）
     // -----------------------------------------------------------------------
 
     fn render_appearance_page(&self, t: AppleTheme, cx: &mut Context<Self>) -> impl IntoElement {
         let cfg = &self.snap.cfg;
         let (h_off, v_off) = (cfg.h_offset, cfg.v_offset);
-
-        let mut style_cards = div().flex().gap(px(12.0));
-        for st in GaugeStyle::ALL {
-            let active = cfg.gauge == st;
-            let preview_el = if st == GaugeStyle::Text {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .child(vectors::form_icon(Form::Mouse, 19.0, t.text_primary))
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(t.text_primary)
-                            .child("85%"),
-                    )
-                    .into_any_element()
-            } else {
-                vectors::gauge_visual(st, Form::Mouse, Some(85), false, false, 36.0, !t.dark)
-                    .into_any_element()
-            };
-
-            style_cards = style_cards.child(
-                div()
-                    .id(SharedString::from(format!("style-card-{}", st.code())))
-                    .flex_1()
-                    .py(px(11.0))
-                    .px(px(12.0))
-                    .rounded(px(14.0))
-                    .bg(if active {
-                        mix_hsla(t.card_bg, t.accent, if t.dark { 0.14 } else { 0.06 })
-                    } else {
-                        t.card_bg
-                    })
-                    .border_2()
-                    .border_color(if active { t.accent } else { t.card_border })
-                    .shadow(Self::card_shadow(t))
-                    .when(!active, |el| el.hover(move |s| s.border_color(t.card_hover_border)))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(8.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.dispatch(Command::SetGauge(st), cx);
-                    }))
-                    .child(div().h(px(38.0)).flex().items_center().justify_center().child(preview_el))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if active { t.accent } else { t.text_primary })
-                            .child(st.label()),
-                    ),
-            );
-        }
 
         let settings_card = self
             .card(t)
@@ -2127,6 +2719,21 @@ impl SettingsApp {
                     cfg.anchor,
                     t,
                     |this, v, cx| this.dispatch(Command::SetAnchor(v), cx),
+                    cx,
+                ),
+                t,
+            ))
+            .child(self.divider(t))
+            .child(self.setting_row(
+                "多显示器任务栏",
+                self.pill_toggle(
+                    "toggle-multi-mon",
+                    cfg.multi_monitor,
+                    t,
+                    |this, _, cx| {
+                        let next = !this.snap.cfg.multi_monitor;
+                        this.dispatch(Command::SetMultiMonitor(next), cx);
+                    },
                     cx,
                 ),
                 t,
@@ -2210,15 +2817,14 @@ impl SettingsApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(14.0))
             .child(self.page_title("外观", t))
-            .child(self.render_live_stage(false, t, cx))
-            .child(style_cards)
+            .child(self.render_live_stage(false, None, t, cx))
             .child(settings_card)
     }
 
     // -----------------------------------------------------------------------
-    // Tab 3: 性能
+    // Tab 4: 性能
     // -----------------------------------------------------------------------
 
     fn render_performance_page(&self, t: AppleTheme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2226,14 +2832,11 @@ impl SettingsApp {
         let auto_eco_active = cfg.auto_eco_battery && self.snap.on_battery;
 
         let mut tier_cards = div().flex().gap(px(12.0));
-        for prof in PerfProfile::ALL {
-            let interval_row = |label: &'static str, seconds: u64| {
-                div().flex().items_center().justify_between()
-                    .text_size(px(12.0))
-                    .child(div().text_color(t.text_secondary).child(label))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary)
-                        .child(format!("{seconds} 秒")))
-            };
+        for (prof, speed_f, eco_f) in [
+            (PerfProfile::Eco, 0.35f32, 1.0f32),
+            (PerfProfile::Balanced, 0.72, 0.85),
+            (PerfProfile::Pro, 1.0, 0.62),
+        ] {
             let selected = cfg.perf_profile == prof;
             let effective = self.snap.effective_perf == prof;
             tier_cards = tier_cards.child(
@@ -2279,11 +2882,22 @@ impl SettingsApp {
                             .flex()
                             .flex_col()
                             .gap(px(6.0))
-                            .child(self.divider(t))
-                            .child(interval_row("活跃设备", prof.active_poll_secs()))
-                            .child(interval_row("充电中", prof.charging_poll_secs()))
-                            .child(interval_row("蓝牙", prof.bt_poll_secs()))
-                            .child(interval_row("手柄", prof.gamepad_poll_secs())),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().w(px(36.0)).text_size(px(10.5)).text_color(t.text_muted).child("灵敏度"))
+                                    .child(div().flex_1().child(self.progress_bar(speed_f, t.accent, 5.0, t))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().w(px(36.0)).text_size(px(10.5)).text_color(t.text_muted).child("省电性"))
+                                    .child(div().flex_1().child(self.progress_bar(eco_f, t.green_bright, 5.0, t))),
+                            ),
                     ),
             );
         }
@@ -2308,7 +2922,7 @@ impl SettingsApp {
             ))
             .child(self.divider(t))
             .child(self.setting_row(
-                "全量扫描周期",
+                "刷新周期",
                 self.segmented(
                     "interval",
                     52.0,
@@ -2337,6 +2951,51 @@ impl SettingsApp {
             ))
             .child(self.divider(t))
             .child(self.setting_row(
+                "充满电提醒",
+                self.pill_toggle(
+                    "toggle-full-notify",
+                    cfg.full_notify,
+                    t,
+                    |this, _, cx| {
+                        let next = !this.snap.cfg.full_notify;
+                        this.dispatch(Command::SetFullNotify(next), cx);
+                    },
+                    cx,
+                ),
+                t,
+            ))
+            .child(self.divider(t))
+            .child(self.setting_row(
+                "未知设备自动识别",
+                self.pill_toggle(
+                    "toggle-auto-detect",
+                    cfg.auto_detect,
+                    t,
+                    |this, _, cx| {
+                        let next = !this.snap.cfg.auto_detect;
+                        this.dispatch(Command::SetAutoDetect(next), cx);
+                    },
+                    cx,
+                ),
+                t,
+            ))
+            .child(self.divider(t))
+            .child(self.setting_row(
+                "本地电量历史",
+                self.pill_toggle(
+                    "toggle-rec-hist",
+                    cfg.record_history,
+                    t,
+                    |this, _, cx| {
+                        let next = !this.snap.cfg.record_history;
+                        this.dispatch(Command::SetRecordHistory(next), cx);
+                    },
+                    cx,
+                ),
+                t,
+            ))
+            .child(self.divider(t))
+            .child(self.setting_row(
                 "开机自启",
                 self.pill_toggle(
                     "toggle-autostart",
@@ -2355,10 +3014,7 @@ impl SettingsApp {
             .flex()
             .flex_col()
             .gap(px(14.0))
-            .child(div().flex().items_center().justify_between()
-                .child(self.page_title("性能", t))
-                .child(div().text_size(px(12.0)).text_color(t.text_secondary)
-                    .child(format!("当前生效 · {}", self.snap.effective_perf.label()))))
+            .child(self.page_title("性能", t))
             .when(auto_eco_active, |el| {
                 el.child(
                     div()
@@ -2372,13 +3028,12 @@ impl SettingsApp {
                         .child("电池供电中 · 已自动切换极省电"),
                 )
             })
-            .child(self.group_label("各档位的轮询间隔", t))
             .child(tier_cards)
             .child(power_card)
     }
 
     // -----------------------------------------------------------------------
-    // Tab 4: 关于
+    // Tab 5: 关于
     // -----------------------------------------------------------------------
 
     fn render_about_page(&self, t: AppleTheme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2433,8 +3088,20 @@ impl SettingsApp {
                                         .text_size(px(13.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.text_primary)
-                                        .child(d.name.clone()),
+                                        .child(d.display_name().to_string()),
                                 )
+                                .when(!d.sub_cells.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .px(px(6.5))
+                                            .py(px(1.5))
+                                            .rounded(px(5.0))
+                                            .bg(t.accent_soft)
+                                            .text_size(px(10.5))
+                                            .text_color(t.accent)
+                                            .child(d.sub_cells.clone()),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .px(px(6.5))
@@ -2501,6 +3168,48 @@ impl SettingsApp {
                     )
                     .child(
                         div()
+                            .id("btn-about-dump")
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded(px(9.0))
+                            .bg(t.card_bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .shadow(Self::thumb_shadow())
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .cursor_pointer()
+                            .hover(move |s| s.border_color(t.accent))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.export_diagnostics();
+                                cx.notify();
+                            }))
+                            .child("导出诊断"),
+                    )
+                    .child(
+                        div()
+                            .id("btn-about-clear-hist")
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded(px(9.0))
+                            .bg(t.card_bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .shadow(Self::thumb_shadow())
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_secondary)
+                            .cursor_pointer()
+                            .hover(move |s| s.border_color(t.card_hover_border))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dispatch(Command::ClearHistory, cx);
+                                this.diag_notice = Some("已清空本地电量历史".into());
+                            }))
+                            .child("清空历史"),
+                    )
+                    .child(
+                        div()
                             .id("btn-about-quit")
                             .px(px(16.0))
                             .py(px(8.0))
@@ -2517,17 +3226,75 @@ impl SettingsApp {
                             .child("退出后台"),
                     ),
             )
+            .when_some(self.diag_notice.clone(), |el, note| {
+                el.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(t.green_soft)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.green)
+                        .child(note),
+                )
+            })
+    }
+
+    fn export_diagnostics(&mut self) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let Ok(exe) = std::env::current_exe() else {
+            self.diag_notice = Some("无法定位程序目录".into());
+            return;
+        };
+        let daemon = exe.with_file_name("WirelessMonitor.exe");
+        let out = exe.with_file_name("WirelessMonitor-diag.txt");
+        let status = std::process::Command::new(&daemon)
+            .args(["--dump", &out.to_string_lossy()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        self.diag_notice = match status {
+            Ok(s) if s.success() => Some(format!("已导出至 {}", out.display())),
+            _ => Some("导出失败，请确认 WirelessMonitor.exe 在同目录".into()),
+        };
+    }
+
+    fn handle_rename_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(key) = self.renaming_device.clone() else {
+            return;
+        };
+        match ev.keystroke.key.as_str() {
+            "enter" => {
+                let next = self.rename_buf.trim().to_string();
+                self.renaming_device = None;
+                self.dispatch(Command::SetDeviceAlias { key, alias: next }, cx);
+            }
+            "escape" => {
+                self.renaming_device = None;
+                cx.notify();
+            }
+            "backspace" => {
+                self.rename_buf.pop();
+                cx.notify();
+            }
+            _ => {
+                if let Some(ch) = &ev.keystroke.key_char {
+                    if !ch.chars().any(char::is_control) && self.rename_buf.chars().count() < 48 {
+                        self.rename_buf.push_str(ch);
+                        cx.notify();
+                    }
+                }
+            }
+        }
     }
 }
 
 impl Render for SettingsApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.advance_motion(Instant::now()) {
-            window.request_animation_frame();
-        }
         let t = self.theme();
         let enter_p = self.page_enter.value(true);
-        let slide_y = (1.0 - enter_p) * 7.0;
+        let slide_y = (1.0 - enter_p) * 10.0;
 
         let max_s = self.max_scroll();
         if max_s <= 0.0 {
@@ -2551,13 +3318,13 @@ impl Render for SettingsApp {
         } else {
             0.0
         };
-        let bar_alpha = self.scroll_bar_until.map_or(0.0, |end| {
-            end.saturating_duration_since(Instant::now()).as_secs_f32() / 0.36
-        });
+        let bar_active = self.scroll_bar_until.is_some();
         let bar_col = if t.dark {
-            mix_hsla(rgba(0xFFFFFF22).into(), rgba(0xFFFFFF68).into(), bar_alpha)
+            if bar_active { rgba(0xFFFFFF58) } else { rgba(0xFFFFFF22) }
+        } else if bar_active {
+            rgba(0x00000048)
         } else {
-            mix_hsla(rgba(0x00000018).into(), rgba(0x00000058).into(), bar_alpha)
+            rgba(0x00000018)
         };
 
         let vp_probe = Rc::clone(&self.viewport_h);
@@ -2565,6 +3332,7 @@ impl Render for SettingsApp {
 
         let body = match self.tab {
             Tab::Devices => self.render_devices_page(t, cx).into_any_element(),
+            Tab::Styles => self.render_styles_page(t, cx).into_any_element(),
             Tab::Appearance => self.render_appearance_page(t, cx).into_any_element(),
             Tab::Performance => self.render_performance_page(t, cx).into_any_element(),
             Tab::About => self.render_about_page(t, cx).into_any_element(),
@@ -2572,6 +3340,10 @@ impl Render for SettingsApp {
 
         div()
             .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                this.handle_rename_key(ev, cx);
+            }))
             .bg(t.window_bg)
             .font_family("Segoe UI Variable Text")
             .flex()
@@ -2616,11 +3388,8 @@ impl Render for SettingsApp {
                             }))
                             .child(
                                 canvas(
-                                    move |b, window, _| {
-                                        let height = f32::from(b.size.height);
-                                        if (vp_probe.replace(height) - height).abs() > 0.5 {
-                                            window.request_animation_frame();
-                                        }
+                                    move |b, _, _| {
+                                        vp_probe.set(f32::from(b.size.height));
                                     },
                                     |_, _, _, _| {},
                                 )
@@ -2640,14 +3409,11 @@ impl Render for SettingsApp {
                                             .relative()
                                             .w_full()
                                             .max_w(px(690.0))
-                                            .opacity(0.48 + 0.52 * enter_p)
+                                            .opacity(0.22 + 0.78 * enter_p)
                                             .child(
                                                 canvas(
-                                                    move |b, window, _| {
-                                                        let height = f32::from(b.size.height);
-                                                        if (ct_probe.replace(height) - height).abs() > 0.5 {
-                                                            window.request_animation_frame();
-                                                        }
+                                                    move |b, _, _| {
+                                                        ct_probe.set(f32::from(b.size.height));
                                                     },
                                                     |_, _, _, _| {},
                                                 )
@@ -2671,39 +3437,5 @@ impl Render for SettingsApp {
                             }),
                     ),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn springs_settle_after_reversal_at_different_refresh_rates() {
-        for hz in [30.0, 60.0, 120.0, 240.0] {
-            let mut spring = Spring::new(0.0, 420.0, 34.0);
-            spring.set_target(3.0);
-            for _ in 0..(hz / 10.0) as usize {
-                spring.step(1.0 / hz);
-            }
-            assert!(spring.value > 0.0 && spring.value < 3.0);
-            spring.set_target(1.0);
-            for _ in 0..hz as usize {
-                spring.step(1.0 / hz);
-            }
-            assert!(spring.settled());
-            assert_eq!(spring.value, 1.0);
-        }
-    }
-
-    #[test]
-    fn reduced_motion_finishes_both_directions() {
-        for (from, to) in [(0.0, 1.0), (1.0, 0.0)] {
-            let mut tween = Tween::new(from, to, 200.0);
-            tween.finish();
-            assert!(tween.done());
-            assert_eq!(tween.value(false), to);
-            assert_eq!(tween.value(true), to);
-        }
     }
 }

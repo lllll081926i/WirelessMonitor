@@ -46,7 +46,7 @@ jobs:
       - name: Unit tests
         run: cargo test --release --workspace --target x86_64-pc-windows-msvc --locked
 
-      # 常驻后台守护进程体积闸门（当前约 575 KB，含多尺寸品牌图标与双管道 IPC）。
+      # 常驻后台守护进程体积闸门（含 6 套标志性主题、旗舰外设/蓝牙耳机 RFCOMM 驱动、多屏镜像与历史记录，当前约 736 KB）。
       # 设置中心为按需拉起的独立 GPUI 进程，平时 0 驻留。
       - name: Check binary size
         shell: pwsh
@@ -54,7 +54,7 @@ jobs:
           $exe = "target/x86_64-pc-windows-msvc/release/WirelessMonitor.exe"
           $settings = "target/x86_64-pc-windows-msvc/release/WirelessMonitorSettings.exe"
           $size = (Get-Item $exe).Length
-          $limit = 750KB
+          $limit = 900KB
           Write-Host ("daemon size = {0:N0} bytes (limit {1:N0})" -f $size, $limit)
           Write-Host ("settings size = {0:N0} bytes" -f (Get-Item $settings).Length)
           if ($size -gt $limit) {

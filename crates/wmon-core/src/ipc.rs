@@ -40,10 +40,17 @@ pub enum Command {
     SetLowThreshold(u8),
     SetShowPercentCharging(bool),
     SetLowNotify(bool),
+    SetFullNotify(bool),
+    SetAutoDetect(bool),
+    SetMultiMonitor(bool),
+    SetRecordHistory(bool),
     SetAutostart(bool),
     ToggleDevice { key: String, shown: bool },
     SetDeviceIcon { key: String, icon: Option<Form> },
+    SetDeviceAlias { key: String, alias: String },
+    SetDeviceLowOverride { key: String, threshold: Option<u8> },
     ForgetDevice { key: String },
+    ClearHistory,
     PollNow,
     QuitDaemon,
 }
@@ -62,6 +69,10 @@ impl Command {
             Command::SetLowThreshold(t) => format!("LOW_THRESH\t{t}\n"),
             Command::SetShowPercentCharging(b) => format!("SHOW_PCT_CHG\t{}\n", if *b { 1 } else { 0 }),
             Command::SetLowNotify(b) => format!("LOW_NOTIFY\t{}\n", if *b { 1 } else { 0 }),
+            Command::SetFullNotify(b) => format!("FULL_NOTIFY\t{}\n", if *b { 1 } else { 0 }),
+            Command::SetAutoDetect(b) => format!("AUTO_DETECT\t{}\n", if *b { 1 } else { 0 }),
+            Command::SetMultiMonitor(b) => format!("MULTI_MON\t{}\n", if *b { 1 } else { 0 }),
+            Command::SetRecordHistory(b) => format!("REC_HIST\t{}\n", if *b { 1 } else { 0 }),
             Command::SetAutostart(b) => format!("AUTOSTART\t{}\n", if *b { 1 } else { 0 }),
             Command::ToggleDevice { key, shown } => {
                 format!("DEV_SHOW\t{}\t{}\n", escape_field(key), if *shown { 1 } else { 0 })
@@ -71,7 +82,18 @@ impl Command {
                 escape_field(key),
                 icon.map(|f| f.code().to_string()).unwrap_or_else(|| "-".into())
             ),
+            Command::SetDeviceAlias { key, alias } => format!(
+                "DEV_ALIAS\t{}\t{}\n",
+                escape_field(key),
+                escape_field(alias)
+            ),
+            Command::SetDeviceLowOverride { key, threshold } => format!(
+                "DEV_LOW\t{}\t{}\n",
+                escape_field(key),
+                threshold.map(|v| v.to_string()).unwrap_or_else(|| "-".into())
+            ),
             Command::ForgetDevice { key } => format!("DEV_FORGET\t{}\n", escape_field(key)),
+            Command::ClearHistory => "CLEAR_HIST\n".to_string(),
             Command::PollNow => "POLL_NOW\n".to_string(),
             Command::QuitDaemon => "QUIT_DAEMON\n".to_string(),
         }
@@ -91,6 +113,10 @@ impl Command {
             "LOW_THRESH" => Some(Command::SetLowThreshold(parts.get(1)?.parse().ok()?)),
             "SHOW_PCT_CHG" => Some(Command::SetShowPercentCharging(*parts.get(1)? == "1")),
             "LOW_NOTIFY" => Some(Command::SetLowNotify(*parts.get(1)? == "1")),
+            "FULL_NOTIFY" => Some(Command::SetFullNotify(*parts.get(1)? == "1")),
+            "AUTO_DETECT" => Some(Command::SetAutoDetect(*parts.get(1)? == "1")),
+            "MULTI_MON" => Some(Command::SetMultiMonitor(*parts.get(1)? == "1")),
+            "REC_HIST" => Some(Command::SetRecordHistory(*parts.get(1)? == "1")),
             "AUTOSTART" => Some(Command::SetAutostart(*parts.get(1)? == "1")),
             "DEV_SHOW" => Some(Command::ToggleDevice {
                 key: unescape_field(parts.get(1)?),
@@ -103,9 +129,18 @@ impl Command {
                     .and_then(|v| v.parse::<u8>().ok())
                     .and_then(Form::from_code),
             }),
+            "DEV_ALIAS" => Some(Command::SetDeviceAlias {
+                key: unescape_field(parts.get(1)?),
+                alias: unescape_field(parts.get(2).copied().unwrap_or("")),
+            }),
+            "DEV_LOW" => Some(Command::SetDeviceLowOverride {
+                key: unescape_field(parts.get(1)?),
+                threshold: parts.get(2).and_then(|v| v.parse::<u8>().ok()),
+            }),
             "DEV_FORGET" => Some(Command::ForgetDevice {
                 key: unescape_field(parts.get(1)?),
             }),
+            "CLEAR_HIST" => Some(Command::ClearHistory),
             "POLL_NOW" => Some(Command::PollNow),
             "QUIT_DAEMON" => Some(Command::QuitDaemon),
             _ => None,
@@ -119,7 +154,7 @@ impl StateSnapshot {
         let c = &self.cfg;
         let mut out = String::with_capacity(512);
         out.push_str(&format!(
-            "BEGIN\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "BEGIN\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             c.anchor.code(),
             c.h_offset,
             c.v_offset,
@@ -139,10 +174,14 @@ impl StateSnapshot {
             self.last_poll_ms,
             self.daemon_mem_kb,
             escape_field(&self.version),
+            if c.full_notify { 1 } else { 0 },
+            if c.auto_detect { 1 } else { 0 },
+            if c.multi_monitor { 1 } else { 0 },
+            if c.record_history { 1 } else { 0 },
         ));
         for d in &self.devices {
             out.push_str(&format!(
-                "DEV\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "DEV\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 escape_field(&d.key),
                 escape_field(&d.plugin_id),
                 escape_field(&d.name),
@@ -156,6 +195,9 @@ impl StateSnapshot {
                 if d.online { 1 } else { 0 },
                 if d.asleep { 1 } else { 0 },
                 escape_field(&d.note),
+                escape_field(&d.alias),
+                d.low_override.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                escape_field(&d.sub_cells),
             ));
         }
         out.push_str("END\n");
@@ -195,6 +237,18 @@ impl SnapshotDecoder {
                 snap.last_poll_ms = parts[17].parse().unwrap_or(0);
                 snap.daemon_mem_kb = parts[18].parse().unwrap_or(0);
                 snap.version = unescape_field(parts[19]);
+                if let Some(v) = parts.get(20) {
+                    snap.cfg.full_notify = *v == "1";
+                }
+                if let Some(v) = parts.get(21) {
+                    snap.cfg.auto_detect = *v == "1";
+                }
+                if let Some(v) = parts.get(22) {
+                    snap.cfg.multi_monitor = *v == "1";
+                }
+                if let Some(v) = parts.get(23) {
+                    snap.cfg.record_history = *v == "1";
+                }
                 self.current = Some(snap);
                 None
             }
@@ -214,6 +268,9 @@ impl SnapshotDecoder {
                         online: parts[11] == "1",
                         asleep: parts[12] == "1",
                         note: unescape_field(parts[13]),
+                        alias: parts.get(14).map(|s| unescape_field(s)).unwrap_or_default(),
+                        low_override: parts.get(15).and_then(|s| s.parse::<u8>().ok()),
+                        sub_cells: parts.get(16).map(|s| unescape_field(s)).unwrap_or_default(),
                     });
                 }
                 None
@@ -250,6 +307,9 @@ mod tests {
             online: true,
             asleep: false,
             note: "正常".into(),
+            alias: "主力鼠标".into(),
+            low_override: Some(20),
+            sub_cells: "L 85% · R 80%".into(),
         });
         let encoded = snap.encode();
         let mut dec = SnapshotDecoder::default();

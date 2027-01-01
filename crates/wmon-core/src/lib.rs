@@ -3,6 +3,7 @@
 //! 刻意保持**零外部依赖**，让常驻后台守护进程（`wmon-daemon`）维持极致精简的体积与内存。
 
 pub mod config;
+pub mod history;
 pub mod ipc;
 pub mod names;
 
@@ -216,39 +217,92 @@ impl Anchor {
     }
 }
 
-/// 电量视觉方案。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+/// 电量视觉方案（1 款文字条 + 6 款独立设计语言圆环，移除旧版普通圆环，点阵直接升级为 Nothing 矩阵）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub enum GaugeStyle {
+    /// 纯文字条（图标 + 百分比）。
     Text,
+    /// Apple · Liquid Glass 液态玻璃（兼容旧版 `gauge=1`）。
     #[default]
-    Ring,
-    Dial,
+    Apple,
+    /// Nothing · Glyph Matrix 点阵矩阵（兼容旧版 `gauge=2`）。
+    Nothing,
+    /// Optical Glass · 棱镜折射环。
+    Optical,
+    /// Google · Material 3 Expressive 动态波浪。
+    Google,
+    /// Microsoft · Fluent 2 Acrylic 云母流光。
+    Fluent,
+    /// Linear · 精密矢量轨道。
+    Linear,
 }
 
 impl GaugeStyle {
-    pub const ALL: [GaugeStyle; 3] = [GaugeStyle::Text, GaugeStyle::Ring, GaugeStyle::Dial];
+    pub const RINGS: [GaugeStyle; 6] = [
+        GaugeStyle::Optical,
+        GaugeStyle::Apple,
+        GaugeStyle::Google,
+        GaugeStyle::Nothing,
+        GaugeStyle::Fluent,
+        GaugeStyle::Linear,
+    ];
+
+    pub const ALL: [GaugeStyle; 7] = [
+        GaugeStyle::Text,
+        GaugeStyle::Optical,
+        GaugeStyle::Apple,
+        GaugeStyle::Google,
+        GaugeStyle::Nothing,
+        GaugeStyle::Fluent,
+        GaugeStyle::Linear,
+    ];
 
     pub fn code(self) -> u32 {
         match self {
             GaugeStyle::Text => 0,
-            GaugeStyle::Ring => 1,
-            GaugeStyle::Dial => 2,
+            GaugeStyle::Apple => 1,
+            GaugeStyle::Nothing => 2,
+            GaugeStyle::Optical => 3,
+            GaugeStyle::Google => 4,
+            GaugeStyle::Fluent => 5,
+            GaugeStyle::Linear => 6,
         }
     }
 
     pub fn from_code(v: u32) -> Self {
         match v {
-            1 => GaugeStyle::Ring,
-            2 => GaugeStyle::Dial,
-            _ => GaugeStyle::Text,
+            0 => GaugeStyle::Text,
+            1 => GaugeStyle::Apple,
+            2 => GaugeStyle::Nothing,
+            3 => GaugeStyle::Optical,
+            4 => GaugeStyle::Google,
+            5 => GaugeStyle::Fluent,
+            6 => GaugeStyle::Linear,
+            _ => GaugeStyle::Apple,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             GaugeStyle::Text => "文字条",
-            GaugeStyle::Ring => "进度圆环",
-            GaugeStyle::Dial => "点阵刻度",
+            GaugeStyle::Optical => "棱镜折射",
+            GaugeStyle::Apple => "液态玻璃",
+            GaugeStyle::Google => "表现波浪",
+            GaugeStyle::Nothing => "点阵矩阵",
+            GaugeStyle::Fluent => "云母流光",
+            GaugeStyle::Linear => "精密轨道",
+        }
+    }
+
+    pub fn brand(self) -> &'static str {
+        match self {
+            GaugeStyle::Text => "Text",
+            GaugeStyle::Optical => "Optical Glass",
+            GaugeStyle::Apple => "Apple",
+            GaugeStyle::Google => "Google M3",
+            GaugeStyle::Nothing => "Nothing",
+            GaugeStyle::Fluent => "Fluent 2",
+            GaugeStyle::Linear => "Linear",
         }
     }
 }
@@ -382,6 +436,8 @@ pub struct Reading {
     pub charging: bool,
     pub online: Option<bool>,
     pub note: Option<String>,
+    /// 真无线耳机分仓明细（如 `"L 85% · R 80% · 仓 60%"`）。
+    pub sub_cells: Option<String>,
 }
 
 impl Reading {
@@ -391,6 +447,7 @@ impl Reading {
             charging: false,
             online: Some(true),
             note: None,
+            sub_cells: None,
         }
     }
 
@@ -406,6 +463,11 @@ impl Reading {
 
     pub fn note(mut self, s: impl Into<String>) -> Self {
         self.note = Some(s.into());
+        self
+    }
+
+    pub fn sub_cells(mut self, s: impl Into<String>) -> Self {
+        self.sub_cells = Some(s.into());
         self
     }
 }

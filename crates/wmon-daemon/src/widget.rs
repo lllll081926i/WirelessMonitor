@@ -39,7 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use wmon_core::{Anchor, Form, GaugeStyle};
 
-use crate::render::{self, Canvas, GaugeMasks, Mask, Palette, Rgb};
+use crate::render::{self, Canvas, GaugeSprite, Mask, Palette, Rgb};
 use crate::sys::wide;
 
 const CLASS_NAME: &str = "WirelessMonitorWidget";
@@ -51,6 +51,18 @@ const TRAY_NOTIFY_WND: &[u16] = &[
     b'T' as u16, b'r' as u16, b'a' as u16, b'y' as u16, b'N' as u16, b'o' as u16, b't' as u16,
     b'i' as u16, b'f' as u16, b'y' as u16, b'W' as u16, b'n' as u16, b'd' as u16, 0,
 ];
+const SECONDARY_TRAY_WND: &[u16] = &[
+    b'S' as u16, b'h' as u16, b'e' as u16, b'l' as u16, b'l' as u16, b'_' as u16, b'S' as u16,
+    b'e' as u16, b'c' as u16, b'o' as u16, b'n' as u16, b'd' as u16, b'a' as u16, b'r' as u16,
+    b'y' as u16, b'T' as u16, b'r' as u16, b'a' as u16, b'y' as u16, b'W' as u16, b'n' as u16,
+    b'd' as u16, 0,
+];
+
+struct Mirror {
+    wnd: HWND,
+    taskbar: HWND,
+    tip: HWND,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WidgetItem {
@@ -96,6 +108,8 @@ struct State {
     v_offset: i32,
     gauge: GaugeStyle,
     show_percent_charging: bool,
+    multi_monitor: bool,
+    mirrors: Vec<Mirror>,
     size: SIZE,
     last_pos: (i32, i32, i32, i32),
     last_tray_rect: (i32, i32, i32, i32),
@@ -162,11 +176,13 @@ impl State {
     }
 }
 
+type SpriteKey = (GaugeStyle, Form, i32, Option<u8>, bool, bool, bool);
+
 #[derive(Default)]
 struct RenderCaches {
     text: Vec<(String, Mask)>,
     icons: Vec<(Form, i32, Mask)>,
-    gauges: Vec<(GaugeStyle, i32, u8, bool, GaugeMasks)>,
+    sprites: Vec<(SpriteKey, GaugeSprite)>,
 }
 
 thread_local! {
@@ -258,22 +274,27 @@ fn icon_mask(form: Form, side: i32) -> Mask {
     })
 }
 
-fn gauge_masks(style: GaugeStyle, side: i32, pct: u8, charging: bool) -> GaugeMasks {
+fn gauge_sprite(
+    style: GaugeStyle,
+    form: Form,
+    side: i32,
+    pct: Option<u8>,
+    charging: bool,
+    low: bool,
+    light: bool,
+) -> GaugeSprite {
+    let key: SpriteKey = (style, form, side, pct, charging, low, light);
     CACHES.with(|c| {
         let mut c = c.borrow_mut();
-        if let Some((_, _, _, _, m)) = c
-            .gauges
-            .iter()
-            .find(|(st, s, p, ch, _)| *st == style && *s == side && *p == pct && *ch == charging)
-        {
-            return m.clone();
+        if let Some((_, sp)) = c.sprites.iter().find(|(k, _)| *k == key) {
+            return sp.clone();
         }
-        if c.gauges.len() >= 80 {
-            c.gauges.clear();
+        if c.sprites.len() >= 96 {
+            c.sprites.clear();
         }
-        let m = render::build_gauge_masks(style, side, pct, charging);
-        c.gauges.push((style, side, pct, charging, m.clone()));
-        m
+        let sp = render::render_gauge_sprite(style, form, side, pct, charging, low, light);
+        c.sprites.push((key, sp.clone()));
+        sp
     })
 }
 
@@ -352,7 +373,7 @@ enum DrawOp {
     Icon(Form, i32, Rgb),
     Bolt(i32, i32, Rgb),
     Text(Mask, Rgb),
-    Gauge(GaugeStyle, Form, Option<u8>, bool, Rgb, i32),
+    Gauge(GaugeStyle, Form, Option<u8>, bool, bool, i32),
 }
 
 struct Piece {
@@ -406,7 +427,7 @@ fn build_pieces(st: &State, pal: &Palette) -> (Vec<Piece>, i32) {
         } else {
             let side = px(render::GAUGE_DP, dpi);
             out.push(Piece {
-                op: DrawOp::Gauge(st.gauge, it.form, it.percent, it.charging, accent, side),
+                op: DrawOp::Gauge(st.gauge, it.form, it.percent, it.charging, it.low, side),
                 w: side,
                 h: side,
                 gap: 0,
@@ -511,32 +532,9 @@ fn paint_and_place(force_pos: bool) {
                 DrawOp::Text(m, c) => {
                     st.canvas.draw_mask(m, x, (height - m.h) / 2, *c, 255);
                 }
-                DrawOp::Gauge(style, form, pct, charging, accent, side) => {
-                    let masks = gauge_masks(*style, *side, pct.unwrap_or(0), *charging);
-                    // 点阵充电时未满格给柔和淡绿底，既一眼看出充电又不掩盖真实进度
-                    let (track_col, track_a) = if *style == GaugeStyle::Dial && *charging {
-                        (pal.charge, 72)
-                    } else {
-                        (pal.fg, pal.track_alpha)
-                    };
-                    if let Some(m) = masks.track.as_ref() {
-                        st.canvas.draw_mask(m, x, top, track_col, track_a);
-                    }
-                    if pct.is_some() || *charging {
-                        if let Some(m) = masks.active.as_ref() {
-                            st.canvas.draw_mask(m, x, top, *accent, 255);
-                        }
-                    }
-                    let glyph = px(render::gauge_glyph_dp(*form), st.dpi);
-                    let gm = icon_mask(*form, glyph);
-                    st.canvas.draw_mask(&gm, x + (*side - glyph) / 2, top + (*side - glyph) / 2, pal.fg, 255);
-                    if *charging {
-                        let (bcx, bcy) = render::badge_center(*side);
-                        let (bw, bh) = render::badge_bolt_size(*side);
-                        let br = ((render::BADGE_R * (*side as f32 / render::VIEWBOX)).round() as i32).max(3);
-                        st.canvas.fill_circle(x + bcx, top + bcy, br, pal.badge_cutout, 255);
-                        render::draw_bolt(&mut st.canvas, x + bcx - bw / 2, top + bcy - bh / 2, bw, bh, pal.charge, 255);
-                    }
+                DrawOp::Gauge(style, form, pct, charging, low, side) => {
+                    let sp = gauge_sprite(*style, *form, *side, *pct, *charging, *low, st.light);
+                    st.canvas.draw_sprite(&sp, x, top);
                 }
             }
             x += p.w + p.gap;
@@ -583,7 +581,118 @@ fn paint_and_place(force_pos: bool) {
             }
         }
         ShowWindow(st.wnd, 4); // SW_SHOWNOACTIVATE
+
+        sync_mirrors(st, mem, width, height, &blend);
     }
+}
+
+unsafe fn destroy_mirrors(st: &mut State) {
+    for m in st.mirrors.drain(..) {
+        if !m.tip.is_null() {
+            DestroyWindow(m.tip);
+        }
+        if !m.wnd.is_null() {
+            DestroyWindow(m.wnd);
+        }
+    }
+}
+
+unsafe fn sync_mirrors(st: &mut State, mem: HDC, width: i32, height: i32, blend: &BLENDFUNCTION) {
+    if !st.multi_monitor {
+        destroy_mirrors(st);
+        return;
+    }
+    let mut bars: Vec<HWND> = Vec::new();
+    let mut prev: HWND = std::ptr::null_mut();
+    loop {
+        let tb = FindWindowExW(
+            std::ptr::null_mut(),
+            prev,
+            SECONDARY_TRAY_WND.as_ptr(),
+            std::ptr::null(),
+        );
+        if tb.is_null() {
+            break;
+        }
+        prev = tb;
+        let mut r: RECT = std::mem::zeroed();
+        if IsWindowVisible(tb) != 0 && GetWindowRect(tb, &mut r) != 0 && (r.right - r.left) > (r.bottom - r.top) {
+            bars.push(tb);
+        }
+    }
+    st.mirrors.retain(|m| {
+        let keep = bars.contains(&m.taskbar) && GetAncestor(m.wnd, GA_PARENT) == m.taskbar;
+        if !keep {
+            if !m.tip.is_null() { DestroyWindow(m.tip); }
+            if !m.wnd.is_null() { DestroyWindow(m.wnd); }
+        }
+        keep
+    });
+    let class = wide(CLASS_NAME);
+    let hinst = GetModuleHandleW(std::ptr::null());
+    for tb in bars {
+        if st.mirrors.iter().any(|m| m.taskbar == tb) {
+            continue;
+        }
+        let wnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            wide("").as_ptr(),
+            WS_POPUP,
+            0, 0, 1, 1,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null(),
+        );
+        if wnd.is_null() {
+            continue;
+        }
+        SetParent(wnd, tb);
+        if GetAncestor(wnd, GA_PARENT) != tb {
+            DestroyWindow(wnd);
+            continue;
+        }
+        let style = GetWindowLongPtrW(wnd, GWL_STYLE) as u32;
+        SetWindowLongPtrW(wnd, GWL_STYLE, ((style & !WS_POPUP) | WS_CHILD) as isize);
+        SetWindowPos(wnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+        let tip = create_tooltip(st.notify, wnd);
+        if !tip.is_null() && !st.tip_text.is_empty() {
+            let mut buf = wide(&st.tip_text);
+            let mut ti: TTTOOLINFOW = std::mem::zeroed();
+            ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+            ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            ti.hwnd = st.notify;
+            ti.uId = wnd as usize;
+            ti.lpszText = buf.as_mut_ptr();
+            SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, (&ti as *const TTTOOLINFOW) as isize);
+        }
+        st.mirrors.push(Mirror { wnd, taskbar: tb, tip });
+    }
+
+    let screen = GetDC(std::ptr::null_mut());
+    let src = POINT { x: 0, y: 0 };
+    let sz = SIZE { cx: width, cy: height };
+    for m in &st.mirrors {
+        UpdateLayeredWindow(m.wnd, screen, std::ptr::null(), &sz, mem, &src, 0, blend, ULW_ALPHA);
+        let mut bar: RECT = std::mem::zeroed();
+        if GetWindowRect(m.taskbar, &mut bar) != 0 {
+            let dpi = GetDpiForWindow(m.taskbar);
+            let dpi = if dpi == 0 { st.dpi } else { dpi };
+            let bar_w = bar.right - bar.left;
+            let bar_h = bar.bottom - bar.top;
+            let base_x = match st.anchor {
+                Anchor::Tray => (bar_w - width - px(84, dpi)).max(px(4, dpi)),
+                Anchor::Left => px(4, dpi),
+                Anchor::Center => (bar_w - width) / 2,
+            };
+            let cx = (base_x + px(st.h_offset, dpi)).clamp(0, (bar_w - width).max(0));
+            let cy = ((bar_h - height) / 2 + px(st.v_offset, dpi)).clamp(0, (bar_h - height).max(0));
+            SetWindowPos(m.wnd, HWND_TOP, cx, cy, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            ShowWindow(m.wnd, 4);
+        }
+    }
+    ReleaseDC(std::ptr::null_mut(), screen);
 }
 
 // ---------------------------------------------------------------------------
@@ -674,6 +783,7 @@ pub struct CreateParams {
     pub v_offset: i32,
     pub gauge: GaugeStyle,
     pub show_percent_charging: bool,
+    pub multi_monitor: bool,
 }
 
 pub fn create(p: CreateParams) -> bool {
@@ -768,6 +878,8 @@ pub fn create(p: CreateParams) -> bool {
             v_offset: p.v_offset,
             gauge: p.gauge,
             show_percent_charging: p.show_percent_charging,
+            multi_monitor: p.multi_monitor,
+            mirrors: Vec::new(),
             size: SIZE { cx: 1, cy: 1 },
             last_pos: (i32::MIN, i32::MIN, 0, 0),
             last_tray_rect: (0, 0, 0, 0),
@@ -811,6 +923,7 @@ unsafe fn create_tooltip(notify: HWND, wnd: HWND) -> HWND {
 pub fn destroy() {
     unsafe {
         if let Some(mut st) = (*std::ptr::addr_of_mut!(STATE)).take() {
+            destroy_mirrors(&mut st);
             if !st.hook_loc.is_null() { UnhookWinEvent(st.hook_loc); }
             if !st.hook_reorder.is_null() { UnhookWinEvent(st.hook_reorder); }
             if !st.tip.is_null() { DestroyWindow(st.tip); }
@@ -835,7 +948,12 @@ pub fn set_items(items: Vec<WidgetItem>, tooltip: String) {
     }
     st.items = items;
     if st.items.is_empty() {
-        unsafe { ShowWindow(st.wnd, 0) };
+        unsafe {
+            ShowWindow(st.wnd, 0);
+            for m in &st.mirrors {
+                ShowWindow(m.wnd, 0);
+            }
+        }
         return;
     }
     paint_and_place(false);
@@ -848,11 +966,13 @@ pub fn apply_style(
     v_offset: i32,
     gauge: GaugeStyle,
     show_percent_charging: bool,
+    multi_monitor: bool,
 ) {
     let Some(st) = state() else { return };
     let need_paint = st.light != light
         || st.gauge != gauge
-        || st.show_percent_charging != show_percent_charging;
+        || st.show_percent_charging != show_percent_charging
+        || st.multi_monitor != multi_monitor;
     let need_pos = st.anchor != anchor || st.h_offset != h_offset || st.v_offset != v_offset;
     st.light = light;
     st.anchor = anchor;
@@ -860,6 +980,7 @@ pub fn apply_style(
     st.v_offset = v_offset;
     st.gauge = gauge;
     st.show_percent_charging = show_percent_charging;
+    st.multi_monitor = multi_monitor;
     if need_paint {
         paint_and_place(true);
     } else if need_pos {
@@ -937,15 +1058,21 @@ pub fn diag_summary() -> String {
 }
 
 unsafe fn update_tip(st: &State) {
-    if st.tip.is_null() {
-        return;
-    }
     let mut buf = wide(&st.tip_text);
-    let mut ti: TTTOOLINFOW = std::mem::zeroed();
-    ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
-    ti.hwnd = st.notify;
-    ti.uId = st.wnd as usize;
-    ti.lpszText = buf.as_mut_ptr();
-    SendMessageW(st.tip, TTM_UPDATETIPTEXTW, 0, (&ti as *const TTTOOLINFOW) as isize);
-    SendMessageW(st.tip, WM_SETFONT, 0, 0);
+    let mut send = |tip: HWND, wnd: HWND| {
+        if tip.is_null() {
+            return;
+        }
+        let mut ti: TTTOOLINFOW = std::mem::zeroed();
+        ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+        ti.hwnd = st.notify;
+        ti.uId = wnd as usize;
+        ti.lpszText = buf.as_mut_ptr();
+        SendMessageW(tip, TTM_UPDATETIPTEXTW, 0, (&ti as *const TTTOOLINFOW) as isize);
+        SendMessageW(tip, WM_SETFONT, 0, 0);
+    };
+    send(st.tip, st.wnd);
+    for m in &st.mirrors {
+        send(m.tip, m.wnd);
+    }
 }

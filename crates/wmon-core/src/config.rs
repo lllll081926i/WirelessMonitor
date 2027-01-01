@@ -43,6 +43,12 @@ pub struct DeviceRecord {
     pub online: bool,
     pub asleep: bool,
     pub note: String,
+    /// 用户自定义设备别名（为空时使用驱动名称）。
+    pub alias: String,
+    /// 单设备独立低电量阈值：`None` = 跟随全局，`Some(0)` = 关闭提醒，`Some(5..=40)` = 自定义阈值。
+    pub low_override: Option<u8>,
+    /// 真无线耳机分仓明细（运行态，如 `"L 85% · R 80% · 仓 60%"`）。
+    pub sub_cells: String,
 }
 
 impl DeviceRecord {
@@ -50,13 +56,30 @@ impl DeviceRecord {
         format!("{plugin_id}::{name}")
     }
 
+    pub fn display_name(&self) -> &str {
+        if self.alias.trim().is_empty() {
+            &self.name
+        } else {
+            self.alias.trim()
+        }
+    }
+
     pub fn effective_form(&self) -> Form {
         self.icon
-            .unwrap_or_else(|| crate::form_of(self.kind, &self.name, self.link))
+            .unwrap_or_else(|| crate::form_of(self.kind, self.display_name(), self.link))
+    }
+
+    pub fn effective_low_threshold(&self, global: u8) -> Option<u8> {
+        match self.low_override {
+            None => Some(global),
+            Some(0) => None,
+            Some(v) => Some(v.clamp(5, 40)),
+        }
     }
 
     pub fn is_low(&self, threshold: u8) -> bool {
-        !self.charging && self.percent.map(|p| p <= threshold).unwrap_or(false)
+        let eff = self.effective_low_threshold(threshold).unwrap_or(threshold);
+        !self.charging && self.percent.map(|p| p <= eff).unwrap_or(false)
     }
 }
 
@@ -81,6 +104,14 @@ pub struct Config {
     pub show_percent_charging: bool,
     /// 低电量 Windows 系统通知开关。
     pub low_notify: bool,
+    /// 充电达 100% 时弹出一次充满提醒。
+    pub full_notify: bool,
+    /// 未知外设安全公模协议族自动探测（默认关闭，严格匹配 HID 精确布局）。
+    pub auto_detect: bool,
+    /// 在全部副显示器任务栏同步显示挂件。
+    pub multi_monitor: bool,
+    /// 本地记录轻量电量历史曲线与续航估算。
+    pub record_history: bool,
 }
 
 impl Default for Config {
@@ -91,13 +122,17 @@ impl Default for Config {
             v_offset: 0,
             interval_minutes: 15,
             max_shown: MAX_SHOWN_LIMIT,
-            gauge: GaugeStyle::Ring,
+            gauge: GaugeStyle::Apple,
             theme_mode: ThemeMode::Auto,
             perf_profile: PerfProfile::Balanced,
             auto_eco_battery: true,
             low_threshold: 15,
             show_percent_charging: true,
             low_notify: true,
+            full_notify: true,
+            auto_detect: false,
+            multi_monitor: false,
+            record_history: true,
         }
     }
 }
@@ -215,6 +250,10 @@ impl Store {
                 "low_threshold" => self.cfg.low_threshold = v.parse::<u8>().unwrap_or(15).clamp(5, 40),
                 "show_percent_charging" => self.cfg.show_percent_charging = v != "0",
                 "low_notify" => self.cfg.low_notify = v != "0",
+                "full_notify" => self.cfg.full_notify = v != "0",
+                "auto_detect" => self.cfg.auto_detect = v == "1",
+                "multi_monitor" => self.cfg.multi_monitor = v == "1",
+                "record_history" => self.cfg.record_history = v != "0",
                 "device" => {
                     if let Some(d) = parse_device(v) {
                         // 去重合并（兼容从旧 key 迁移）
@@ -250,9 +289,13 @@ impl Store {
             if self.cfg.show_percent_charging { 1 } else { 0 }
         ));
         out.push_str(&format!("low_notify={}\n", if self.cfg.low_notify { 1 } else { 0 }));
+        out.push_str(&format!("full_notify={}\n", if self.cfg.full_notify { 1 } else { 0 }));
+        out.push_str(&format!("auto_detect={}\n", if self.cfg.auto_detect { 1 } else { 0 }));
+        out.push_str(&format!("multi_monitor={}\n", if self.cfg.multi_monitor { 1 } else { 0 }));
+        out.push_str(&format!("record_history={}\n", if self.cfg.record_history { 1 } else { 0 }));
         for d in &self.devices {
             out.push_str(&format!(
-                "device={}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "device={}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 escape_field(&d.plugin_id),
                 escape_field(&d.name),
                 d.kind.code(),
@@ -264,6 +307,8 @@ impl Store {
                 if d.online { 1 } else { 0 },
                 escape_field(&d.key),
                 d.link.code(),
+                escape_field(&d.alias),
+                d.low_override.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
             ));
         }
         out
@@ -324,6 +369,11 @@ fn parse_device(value: &str) -> Option<DeviceRecord> {
         .and_then(|v| v.trim().parse::<u8>().ok())
         .map(Link::from_code)
         .unwrap_or(Link::Receiver24G);
+    let alias = parts.get(11).map(|v| unescape_field(v)).unwrap_or_default();
+    let low_override = parts
+        .get(12)
+        .and_then(|v| v.trim().parse::<u8>().ok())
+        .map(|v| if v == 0 { 0 } else { v.clamp(5, 40) });
 
     Some(DeviceRecord {
         key,
@@ -339,6 +389,9 @@ fn parse_device(value: &str) -> Option<DeviceRecord> {
         online,
         asleep: false,
         note: String::new(),
+        alias,
+        low_override,
+        sub_cells: String::new(),
     })
 }
 
@@ -361,7 +414,11 @@ device=dareu-a950\t2.4G Wireless Receiver\t0\t85\t1\t1\t1796220186\t-\t1
         s.parse_text(legacy);
         assert_eq!(s.cfg.anchor, Anchor::Center);
         assert_eq!(s.cfg.max_shown, 3);
-        assert_eq!(s.cfg.gauge, GaugeStyle::Ring);
+        assert_eq!(s.cfg.gauge, GaugeStyle::Apple);
+        assert_eq!(GaugeStyle::from_code(2), GaugeStyle::Nothing);
+        for st in GaugeStyle::ALL {
+            assert_eq!(GaugeStyle::from_code(st.code()), st);
+        }
         assert_eq!(s.devices.len(), 1);
         assert_eq!(s.devices[0].key, "dareu-a950");
         assert!(s.devices[0].charging);

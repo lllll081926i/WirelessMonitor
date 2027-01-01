@@ -31,6 +31,7 @@ pub struct HidCollection {
     pub path: Vec<u16>,
     pub vid: u16,
     pub pid: u16,
+    pub iface: Option<u8>,
     pub usage_page: u16,
     pub usage: u16,
     pub in_len: u16,
@@ -42,6 +43,13 @@ impl HidCollection {
     pub fn is_vendor(&self) -> bool {
         self.usage_page >= 0xFF00
     }
+}
+
+fn parse_iface_from_path(path: &[u16]) -> Option<u8> {
+    let s = String::from_utf16_lossy(path).to_ascii_lowercase();
+    let idx = s.find("&mi_")?;
+    let hex = s.get(idx + 4..idx + 6)?;
+    u8::from_str_radix(hex, 16).ok()
 }
 
 pub fn interface_paths() -> Option<Vec<u16>> {
@@ -101,6 +109,7 @@ unsafe fn open_details(path: &[u16]) -> Option<HidCollection> {
         path: path.to_vec(),
         vid: 0,
         pid: 0,
+        iface: parse_iface_from_path(path),
         usage_page: 0,
         usage: 0,
         in_len: 0,
@@ -190,6 +199,35 @@ impl<'a> HidDev<'a> {
         })
     }
 
+    pub fn open_read_only(coll: &'a HidCollection) -> Option<Self> {
+        let handle = unsafe {
+            CreateFileW(
+                coll.path.as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            unsafe { CloseHandle(handle) };
+            return None;
+        }
+        Some(Self {
+            handle,
+            coll,
+            overlapped: true,
+            event,
+            buf: Vec::new(),
+        })
+    }
+
     pub fn open_feature_only(coll: &'a HidCollection) -> Option<Self> {
         let handle = unsafe {
             CreateFileW(
@@ -249,7 +287,15 @@ impl<'a> HidDev<'a> {
         }
     }
 
-    pub fn read(&mut self, timeout_ms: u32) -> Option<Vec<u8>> {
+    pub fn flush(&mut self) {
+        for _ in 0..16 {
+            if self.read_raw(0).is_none() {
+                break;
+            }
+        }
+    }
+
+    pub fn read_raw(&mut self, timeout_ms: u32) -> Option<Vec<u8>> {
         if !self.overlapped || self.coll.in_len == 0 {
             return None;
         }
@@ -273,9 +319,16 @@ impl<'a> HidDev<'a> {
             if !ok || got == 0 {
                 return None;
             }
-            let skip = usize::from(buf[0] == 0);
-            Some(buf[skip..got as usize].to_vec())
+            Some(buf[..got as usize].to_vec())
         }
+    }
+
+    pub fn read(&mut self, timeout_ms: u32) -> Option<Vec<u8>> {
+        let mut raw = self.read_raw(timeout_ms)?;
+        if raw.first() == Some(&0) {
+            raw.remove(0);
+        }
+        Some(raw)
     }
 
     pub fn set_feature(&mut self, data: &[u8]) -> bool {
