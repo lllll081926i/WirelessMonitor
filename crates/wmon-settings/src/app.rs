@@ -3340,10 +3340,6 @@ impl Render for SettingsApp {
 
         div()
             .size_full()
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                this.handle_rename_key(ev, cx);
-            }))
             .bg(t.window_bg)
             .font_family("Segoe UI Variable Text")
             .flex()
@@ -3377,6 +3373,10 @@ impl Render for SettingsApp {
                     .child(
                         div()
                             .id("main-viewport")
+                            .track_focus(&self.focus_handle)
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                                this.handle_rename_key(ev, cx);
+                            }))
                             .relative()
                             .flex_1()
                             .w_full()
